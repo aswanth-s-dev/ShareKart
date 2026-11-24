@@ -7,6 +7,8 @@ from fastapi import FastAPI, Depends, HTTPException
 from sqlalchemy.orm import Session
 from database import get_db
 import schemas, security
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+import jwt
 
 Base.metadata.create_all(bind=engine)
 
@@ -42,3 +44,29 @@ def register(user: schemas.UserCreate, db: Session = Depends(get_db)):
     db.commit()
     db.refresh(new_user)
     return new_user
+
+@app.post("/auth/login", response_model=schemas.Token)
+def login(data: schemas.LoginRequest, db: Session = Depends(get_db)):
+    user = db.query(models.User).filter(models.User.email == data.email.lower()).first()
+    if not user or not security.verify_password(data.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    return {"access_token": security.create_access_token(user.id), "token_type": "bearer"}
+
+bearer = HTTPBearer()
+
+def get_current_user(creds: HTTPAuthorizationCredentials = Depends(bearer),
+                     db: Session = Depends(get_db)):
+    try:
+        payload = jwt.decode(creds.credentials, security.SECRET_KEY,
+                             algorithms=[security.ALGORITHM])
+        user_id = int(payload["sub"])
+    except (jwt.PyJWTError, KeyError, ValueError):
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    user = db.get(models.User, user_id)
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    return user
+
+@app.get("/me", response_model=schemas.UserOut)
+def me(current_user: models.User = Depends(get_current_user)):
+    return current_user

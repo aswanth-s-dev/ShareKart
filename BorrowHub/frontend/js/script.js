@@ -1,3 +1,7 @@
+// Address of your FastAPI backend (change this when you deploy)
+const API_URL = "http://127.0.0.1:8000";
+
+
 /* =========================
    1. HELPERS
 ========================= */
@@ -71,7 +75,7 @@ if (loginForm) {
 
     const message = document.getElementById("formMessage");
 
-    loginForm.addEventListener("submit", function (event) {
+    loginForm.addEventListener("submit", async function (event) {
 
         // Prevent page refresh
         event.preventDefault();
@@ -84,15 +88,29 @@ if (loginForm) {
             return;
         }
 
-        // Frontend-only response
-        showMessage(
-            message,
-            "Frontend validation successful. Backend authentication is not connected yet.",
-            "success"
-        );
+        // Send the email and password to the backend
+        try {
+            const response = await fetch(API_URL + "/auth/login", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ email: email, password: password })
+            });
 
-        console.log("Email:", email);
-        console.log("Login form submitted.");
+            const data = await response.json();
+
+            if (response.ok) {
+                // Keep the token so other pages can prove who you are
+                localStorage.setItem("token", data.access_token);
+                window.location.href = "index.html";
+            } else {
+                const text = typeof data.detail === "string"
+                    ? data.detail
+                    : "Please check your details and try again.";
+                showMessage(message, text, "error");
+            }
+        } catch (error) {
+            showMessage(message, "Cannot reach the server. Is the backend running?", "error");
+        }
     });
 }
 
@@ -107,7 +125,7 @@ if (registerForm) {
 
     const message = document.getElementById("formMessage");
 
-    registerForm.addEventListener("submit", function (event) {
+    registerForm.addEventListener("submit", async function (event) {
 
         event.preventDefault();
 
@@ -136,14 +154,27 @@ if (registerForm) {
             return;
         }
 
-        // Frontend-only response
-        showMessage(
-            message,
-            "Frontend validation successful. Backend registration is not connected yet.",
-            "success"
-        );
+        // Send the new account details to the backend
+        try {
+            const response = await fetch(API_URL + "/auth/register", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name: name, email: email, password: password })
+            });
 
-        console.log("Register form submitted for:", email);
+            if (response.ok) {
+                showMessage(message, "Account created. Redirecting to sign in...", "success");
+                setTimeout(function () { window.location.href = "login.html"; }, 1000);
+            } else {
+                const data = await response.json();
+                const text = typeof data.detail === "string"
+                    ? data.detail
+                    : "Please check your details and try again.";
+                showMessage(message, text, "error");
+            }
+        } catch (error) {
+            showMessage(message, "Cannot reach the server. Is the backend running?", "error");
+        }
     });
 }
 

@@ -648,3 +648,42 @@ button {
     width: 14px;
     height: 14px;
 }
+
+
+.user-menu { position: relative; }
+
+button.avatar { border: none; cursor: pointer; font-family: inherit; }
+
+.menu-panel {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 8px);
+    z-index: 40;
+    min-width: 220px;
+    padding: 8px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+}
+
+.menu-name { padding: 8px 10px 0; font-size: 14px; font-weight: 700; color: var(--text); }
+
+.menu-email {
+    margin-bottom: 6px;
+    padding: 0 10px 8px;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--secondary);
+    overflow-wrap: anywhere;
+}
+
+.menu-panel a {
+    display: block;
+    padding: 9px 10px;
+    border-radius: 8px;
+    font-size: 14px;
+    color: var(--secondary);
+}
+
+.menu-panel a:hover { background: var(--background); color: var(--primary); }

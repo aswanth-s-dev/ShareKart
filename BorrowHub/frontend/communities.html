@@ -45,7 +45,16 @@
             <a class="icon-button" href="#" aria-label="Notifications">
                 <i data-lucide="bell"></i>
             </a>
-            <a class="avatar avatar-lg" href="#" aria-label="Your profile">U</a>
+            <div class="user-menu">
+    <button type="button" class="avatar avatar-lg" id="userMenuButton"
+            aria-label="Your account" aria-haspopup="true" aria-expanded="false">U</button>
+    <div class="menu-panel" id="userMenuPanel" hidden>
+        <p class="menu-name" id="menuName"></p>
+        <p class="menu-email" id="menuEmail"></p>
+        <a href="#">My profile</a>
+        <a href="login.html">Sign out</a>
+    </div>
+</div>
         </div>
 
     </header>

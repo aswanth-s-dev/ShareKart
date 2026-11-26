@@ -66,6 +66,87 @@ document.querySelectorAll(".password-toggle").forEach(function (button) {
 
 
 /* =========================
+   AUTH: who is logged in?
+========================= */
+
+function getToken() {
+    return localStorage.getItem("token");
+}
+
+// Pages that need a login
+const protectedPages = ["index.html", "communities.html", "messages.html"];
+const currentPage = window.location.pathname.split("/").pop() || "index.html";
+
+if (protectedPages.includes(currentPage) && !getToken()) {
+    window.location.href = "login.html";
+}
+
+// Ask the backend who the token belongs to
+async function loadCurrentUser() {
+    const token = getToken();
+    if (!token) { return null; }
+
+    try {
+        const response = await fetch(API_URL + "/me", {
+            headers: { Authorization: "Bearer " + token }
+        });
+
+        // Token expired or invalid: log out
+        if (response.status === 401) {
+            localStorage.removeItem("token");
+            window.location.href = "login.html";
+            return null;
+        }
+
+        return response.ok ? await response.json() : null;
+    } catch (error) {
+        return null;
+    }
+}
+
+if (protectedPages.includes(currentPage)) {
+
+    // Show the first letter of the user's name in the top-right circle
+    const avatar = document.querySelector(".topbar .avatar-lg");
+
+    loadCurrentUser().then(function (user) {
+        if (user && avatar) {
+            avatar.textContent = user.name.charAt(0).toUpperCase();
+            avatar.title = user.name;
+            document.getElementById("menuName").textContent = user.name;
+            document.getElementById("menuEmail").textContent = user.email;
+        }
+    });
+
+    // Sign out: delete the token
+    document.querySelectorAll('a[href="login.html"]').forEach(function (link) {
+        link.addEventListener("click", function () {
+            localStorage.removeItem("token");
+        });
+    });
+
+    const menuButton = document.getElementById("userMenuButton");
+    const menuPanel = document.getElementById("userMenuPanel");
+
+    if (menuButton && menuPanel) {
+
+        menuButton.addEventListener("click", function (event) {
+            event.stopPropagation();
+            const willOpen = menuPanel.hidden;
+            menuPanel.hidden = !willOpen;
+            menuButton.setAttribute("aria-expanded", String(willOpen));
+        });
+
+        // Clicking anywhere else closes the menu
+        document.addEventListener("click", function () {
+            menuPanel.hidden = true;
+            menuButton.setAttribute("aria-expanded", "false");
+        });
+    }
+}
+
+
+/* =========================
    3. LOGIN FORM (login.html)
 ========================= */
 

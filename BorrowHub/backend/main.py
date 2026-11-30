@@ -1,19 +1,18 @@
-from sqlalchemy import text, func
-from database import engine
-from fastapi import FastAPI
-from database import engine, Base
-import models
 from fastapi import FastAPI, Depends, HTTPException
-from sqlalchemy.orm import Session
-from database import get_db
-import schemas, security
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from sqlalchemy import text, func
+from sqlalchemy.orm import Session
 import jwt
+
+import models
+import schemas
+import security
+from database import engine, Base, get_db
 
 Base.metadata.create_all(bind=engine)
 
-app = FastAPI()
-from fastapi.middleware.cors import CORSMiddleware
+app = FastAPI(swagger_ui_parameters={"persistAuthorization": True})
 
 app.add_middleware(
     CORSMiddleware,
@@ -78,6 +77,7 @@ def get_current_user(creds: HTTPAuthorizationCredentials = Depends(bearer),
 def post_to_dict(p):
     return {
         "id": p.id,
+        "kind": p.kind,
         "title": p.title,
         "description": p.description,
         "terms": p.terms,
@@ -204,3 +204,132 @@ def list_communities(q: str | None = None,
         result = [r for r in result if r["my_status"] == "active"]
 
     return result
+
+
+# ---------------------------------------------------------
+# Membership helpers: "is this person in the community?"
+# ---------------------------------------------------------
+
+def get_membership(db, user_id, community_id):
+    return db.query(models.CommunityMember).filter(
+        models.CommunityMember.user_id == user_id,
+        models.CommunityMember.community_id == community_id,
+    ).first()
+
+
+def require_active_member(db, user, community_id):
+    m = get_membership(db, user.id, community_id)
+    if not m or m.status != "active":
+        raise HTTPException(status_code=403, detail="Join this community first")
+    return m
+
+
+def require_admin(db, user, community_id):
+    m = require_active_member(db, user, community_id)
+    if m.role != "admin":
+        raise HTTPException(status_code=403, detail="Admins only")
+    return m
+
+
+# ---------------------------------------------------------
+# Join a community (instantly, or as a pending request)
+# ---------------------------------------------------------
+
+@app.post("/communities/{community_id}/join")
+def join_community(community_id: int,
+                   db: Session = Depends(get_db),
+                   current_user: models.User = Depends(get_current_user)):
+    community = db.get(models.Community, community_id)
+    if not community:
+        raise HTTPException(status_code=404, detail="Community not found")
+    if get_membership(db, current_user.id, community_id):
+        raise HTTPException(status_code=409, detail="You already joined or requested this community")
+
+    status = "active" if community.join_mode == "open" else "pending"
+    db.add(models.CommunityMember(
+        user_id=current_user.id, community_id=community_id,
+        role="member", status=status))
+    db.commit()
+    return {"status": status}
+
+
+# ---------------------------------------------------------
+# Admin: see and decide join requests
+# ---------------------------------------------------------
+
+@app.get("/communities/{community_id}/requests")
+def list_join_requests(community_id: int,
+                       db: Session = Depends(get_db),
+                       current_user: models.User = Depends(get_current_user)):
+    require_admin(db, current_user, community_id)
+    rows = (db.query(models.CommunityMember, models.User)
+              .join(models.User, models.User.id == models.CommunityMember.user_id)
+              .filter(models.CommunityMember.community_id == community_id,
+                      models.CommunityMember.status == "pending")
+              .all())
+    return [{"user_id": u.id, "name": u.name, "email": u.email} for m, u in rows]
+
+
+@app.patch("/communities/{community_id}/requests/{user_id}")
+def decide_join_request(community_id: int, user_id: int,
+                        data: schemas.RequestDecision,
+                        db: Session = Depends(get_db),
+                        current_user: models.User = Depends(get_current_user)):
+    require_admin(db, current_user, community_id)
+    row = get_membership(db, user_id, community_id)
+    if not row or row.status != "pending":
+        raise HTTPException(status_code=404, detail="No pending request from this user")
+
+    if data.action == "approve":
+        row.status = "active"
+    else:
+        db.delete(row)
+    db.commit()
+    return {"result": data.action}
+
+
+# ---------------------------------------------------------
+# Posts inside a community (members only)
+# ---------------------------------------------------------
+
+@app.post("/communities/{community_id}/posts", response_model=schemas.PostOut, status_code=201)
+def create_community_post(community_id: int,
+                          data: schemas.CommunityPostCreate,
+                          db: Session = Depends(get_db),
+                          current_user: models.User = Depends(get_current_user)):
+    require_active_member(db, current_user, community_id)
+
+    if data.kind == "offer" and data.terms is None:
+        raise HTTPException(status_code=422, detail="Offers need terms: lend, rent or giveaway")
+    if data.kind == "offer" and data.terms == "rent" and data.price is None:
+        raise HTTPException(status_code=422, detail="Rentals need a price")
+
+    post = models.Post(
+        author_id=current_user.id,
+        community_id=community_id,
+        kind=data.kind,
+        terms=data.terms if data.kind == "offer" else None,
+        title=data.title.strip(),
+        description=data.description,
+        price=data.price if data.terms == "rent" else None,
+    )
+    db.add(post)
+    db.commit()
+    db.refresh(post)
+    return post_to_dict(post)
+
+
+@app.get("/communities/{community_id}/posts", response_model=list[schemas.PostOut])
+def list_community_posts(community_id: int,
+                         kind: str | None = None,
+                         db: Session = Depends(get_db),
+                         current_user: models.User = Depends(get_current_user)):
+    require_active_member(db, current_user, community_id)
+    query = db.query(models.Post).filter(
+        models.Post.community_id == community_id,
+        models.Post.status == "open",
+    )
+    if kind:
+        query = query.filter(models.Post.kind == kind)
+    posts = query.order_by(models.Post.created_at.desc()).limit(50).all()
+    return [post_to_dict(p) for p in posts]

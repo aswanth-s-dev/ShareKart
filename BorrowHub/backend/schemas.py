@@ -32,9 +32,10 @@ class PostCreate(BaseModel):
 
 class PostOut(BaseModel):
     id: int
+    kind: str
     title: str
     description: Optional[str]
-    terms: str
+    terms: Optional[str]
     price: Optional[float]
     status: str
     created_at: datetime
@@ -55,3 +56,15 @@ class CommunityOut(BaseModel):
     member_count: int
     my_status: Optional[str]
     my_role: Optional[str]
+
+
+class CommunityPostCreate(BaseModel):
+    title: str = Field(min_length=3, max_length=150)
+    description: Optional[str] = Field(default=None, max_length=2000)
+    kind: Literal["offer", "request"]
+    terms: Optional[Literal["lend", "rent", "giveaway"]] = None
+    price: Optional[float] = Field(default=None, ge=0)
+
+
+class RequestDecision(BaseModel):
+    action: Literal["approve", "decline"]

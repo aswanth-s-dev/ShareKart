@@ -1,4 +1,4 @@
-from sqlalchemy import text
+from sqlalchemy import text, func
 from database import engine
 from fastapi import FastAPI
 from database import engine, Base
@@ -75,6 +75,132 @@ def get_current_user(creds: HTTPAuthorizationCredentials = Depends(bearer),
         raise HTTPException(status_code=401, detail="User not found")
     return user
 
+def post_to_dict(p):
+    return {
+        "id": p.id,
+        "title": p.title,
+        "description": p.description,
+        "terms": p.terms,
+        "price": float(p.price) if p.price is not None else None,
+        "status": p.status,
+        "created_at": p.created_at,
+        "author_name": p.author.name,
+    }
+
+@app.post("/posts", response_model=schemas.PostOut, status_code=201)
+def create_post(data: schemas.PostCreate,
+                db: Session = Depends(get_db),
+                current_user: models.User = Depends(get_current_user)):
+    if data.terms == "rent" and data.price is None:
+        raise HTTPException(status_code=422, detail="Rentals need a price")
+
+    post = models.Post(
+        author_id=current_user.id,
+        kind="offer",
+        terms=data.terms,
+        title=data.title.strip(),
+        description=data.description,
+        price=data.price if data.terms == "rent" else None,
+    )
+    db.add(post)
+    db.commit()
+    db.refresh(post)
+    return post_to_dict(post)
+
+@app.get("/posts", response_model=list[schemas.PostOut])
+def list_posts(terms: str | None = None,
+               q: str | None = None,
+               db: Session = Depends(get_db),
+               current_user: models.User = Depends(get_current_user)):
+    query = db.query(models.Post).filter(
+        models.Post.community_id.is_(None),
+        models.Post.status == "open",
+    )
+    if terms:
+        query = query.filter(models.Post.terms == terms)
+    if q:
+        query = query.filter(models.Post.title.ilike(f"%{q}%"))
+
+    posts = query.order_by(models.Post.created_at.desc()).limit(50).all()
+    return [post_to_dict(p) for p in posts]
+
 @app.get("/me", response_model=schemas.UserOut)
 def me(current_user: models.User = Depends(get_current_user)):
     return current_user
+
+def community_to_dict(c, member_count, my_status, my_role):
+    return {
+        "id": c.id,
+        "name": c.name,
+        "kind": c.kind,
+        "description": c.description,
+        "join_mode": c.join_mode,
+        "member_count": member_count,
+        "my_status": my_status,
+        "my_role": my_role,
+    }
+
+@app.post("/communities", response_model=schemas.CommunityOut, status_code=201)
+def create_community(data: schemas.CommunityCreate,
+                     db: Session = Depends(get_db),
+                     current_user: models.User = Depends(get_current_user)):
+    name = data.name.strip()
+
+    exists = db.query(models.Community).filter(
+        func.lower(models.Community.name) == name.lower()
+    ).first()
+    if exists:
+        raise HTTPException(status_code=409, detail="A community with this name already exists")
+
+    community = models.Community(
+        name=name,
+        kind=data.kind,
+        description=data.description,
+        join_mode=data.join_mode,
+    )
+    db.add(community)
+    db.flush()
+
+    db.add(models.CommunityMember(
+        user_id=current_user.id,
+        community_id=community.id,
+        role="admin",
+        status="active",
+    ))
+    db.commit()
+    db.refresh(community)
+    return community_to_dict(community, 1, "active", "admin")
+
+@app.get("/communities", response_model=list[schemas.CommunityOut])
+def list_communities(q: str | None = None,
+                     mine: bool = False,
+                     db: Session = Depends(get_db),
+                     current_user: models.User = Depends(get_current_user)):
+    query = db.query(models.Community)
+    if q:
+        query = query.filter(models.Community.name.ilike(f"%{q}%"))
+    communities = query.order_by(models.Community.name).limit(50).all()
+
+    result = []
+    for c in communities:
+        member_count = db.query(models.CommunityMember).filter(
+            models.CommunityMember.community_id == c.id,
+            models.CommunityMember.status == "active",
+        ).count()
+
+        my_row = db.query(models.CommunityMember).filter(
+            models.CommunityMember.community_id == c.id,
+            models.CommunityMember.user_id == current_user.id,
+        ).first()
+
+        result.append(community_to_dict(
+            c,
+            member_count,
+            my_row.status if my_row else None,
+            my_row.role if my_row else None,
+        ))
+
+    if mine:
+        result = [r for r in result if r["my_status"] == "active"]
+
+    return result

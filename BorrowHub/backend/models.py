@@ -1,6 +1,6 @@
-from sqlalchemy import Column, Integer, String, DateTime, func
 from database import Base
-from sqlalchemy import Column, Integer, String, Text, DateTime, func
+from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Numeric, UniqueConstraint, func
+from sqlalchemy.orm import relationship
 
 class User(Base):
     __tablename__ = "users"
@@ -22,3 +22,34 @@ class Community(Base):
     description = Column(Text)
     join_mode = Column(String(20), default="open")
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class Post(Base):
+    __tablename__ = "posts"
+
+    id = Column(Integer, primary_key=True, index=True)
+    author_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    community_id = Column(Integer, ForeignKey("communities.id"), nullable=True)
+    kind = Column(String(20), nullable=False, default="offer")
+    terms = Column(String(20))
+    title = Column(String(150), nullable=False)
+    description = Column(Text)
+    price = Column(Numeric(10, 2))
+    status = Column(String(20), nullable=False, default="open")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    author = relationship("User")
+
+class CommunityMember(Base):
+    __tablename__ = "community_members"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    community_id = Column(Integer, ForeignKey("communities.id"), nullable=False, index=True)
+    role = Column(String(20), nullable=False, default="member")
+    status = Column(String(20), nullable=False, default="active")
+    joined_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("user_id", "community_id", name="one_membership_per_community"),
+    )

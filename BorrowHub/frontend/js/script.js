@@ -73,6 +73,46 @@ function getToken() {
     return localStorage.getItem("token");
 }
 
+// Talk to the backend. Adds your token, and turns errors into readable messages.
+async function api(path, options = {}) {
+
+    let response;
+
+    try {
+        response = await fetch(API_URL + path, {
+            ...options,
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: "Bearer " + getToken(),
+                ...(options.headers || {})
+            }
+        });
+    } catch (error) {
+        throw new Error("Cannot reach the server. Is the backend running?");
+    }
+
+    // Token expired or invalid: log out
+    if (response.status === 401) {
+        localStorage.removeItem("token");
+        window.location.href = "login.html";
+        return null;
+    }
+
+    const data = await response.json().catch(function () { return null; });
+
+    if (!response.ok) {
+        let message = "Something went wrong";
+        if (data && typeof data.detail === "string") {
+            message = data.detail;
+        } else if (data && Array.isArray(data.detail) && data.detail[0] && data.detail[0].msg) {
+            message = data.detail[0].msg;
+        }
+        throw new Error(message);
+    }
+
+    return data;
+}
+
 // Pages that need a login
 const protectedPages = ["index.html", "communities.html", "messages.html"];
 const currentPage = window.location.pathname.split("/").pop() || "index.html";
@@ -407,66 +447,12 @@ if (feed) {
 
 /* =========================
    6. COMMUNITIES PAGE (communities.html)
+   Real data from the FastAPI backend.
 ========================= */
 
 const communityApp = document.getElementById("communityApp");
 
 if (communityApp) {
-
-    // SAMPLE DATA. Later this comes from FastAPI (communities, memberships, posts).
-    // join: "open" = anyone can join, "approval" = the admin must approve.
-    // status: "member" | "pending" | "none"      role: "admin" | "member" | ""
-    const communities = [
-        { id: "xyz", name: "XYZ College", type: "College", members: 1240, join: "approval",
-          status: "member", role: "member",
-          desc: "Students and staff of XYZ College. Share books, lab gear and project help." },
-        { id: "blockb", name: "Block B Hostel", type: "Hostel", members: 186, join: "open",
-          status: "member", role: "admin",
-          desc: "Residents of Block B. Lend chargers, kettles, bikes and more." },
-        { id: "ecec", name: "Electronics Club", type: "Club", members: 92, join: "open",
-          status: "none", role: "",
-          desc: "Components, tools and project help for electronics makers." },
-        { id: "civil", name: "Civil Engineering Dept", type: "Department", members: 310, join: "approval",
-          status: "none", role: "",
-          desc: "Drafters, survey tools and study material for civil engineering students." },
-        { id: "hill", name: "Hillview Residency", type: "Neighborhood", members: 74, join: "approval",
-          status: "pending", role: "",
-          desc: "Neighbors sharing tools, kitchen gear and event equipment." }
-    ];
-
-    // Sample posts shown inside every community (replace with real data later)
-    const sampleOffers = [
-        { type: "lend", icon: "camera", title: "Canon DSLR camera with 2 lenses",
-          desc: "Great for events and projects. Available on weekdays.",
-          user: "Sarah J.", time: "2h ago" },
-        { type: "rent", icon: "presentation", title: "Portable projector",
-          desc: "HDMI cable included. Ideal for movie nights and presentations.",
-          user: "Alex R.", time: "Yesterday", price: "\u20B9150/day" },
-        { type: "giveaway", icon: "book-open", title: "First-year engineering textbooks",
-          desc: "Four textbooks in good condition. First come, first served.",
-          user: "Meera P.", time: "2 days ago" }
-    ];
-
-    const sampleRequests = [
-        { title: "Need a drafter for Friday", desc: "Engineering graphics submission on Friday morning.",
-          user: "Rahul K.", time: "1h ago" },
-        { title: "Looking for a soldering iron", desc: "Just for one evening to finish a mini project.",
-          user: "Priya N.", time: "4h ago" },
-        { title: "Anyone has a bicycle pump?", desc: "Flat tyre and the shop is closed today.",
-          user: "Arun S.", time: "Yesterday" }
-    ];
-
-    // Sample people waiting for the admin to approve them
-    let pendingMembers = [
-        { name: "Ravi T.", note: "Mechanical, year 2" },
-        { name: "Anita S.", note: "Civil, year 1" }
-    ];
-
-    const typeInfo = {
-        lend:     { label: "Lend",     action: "Request to borrow" },
-        rent:     { label: "Rent",     action: "Request to rent"   },
-        giveaway: { label: "Giveaway", action: "Claim"             }
-    };
 
     const listView = document.getElementById("communityList");
     const detailView = document.getElementById("communityDetail");
@@ -476,10 +462,25 @@ if (communityApp) {
     const searchInput = document.getElementById("searchInput");
     const tabButtons = document.querySelectorAll("[data-ctab]");
 
-    let tab = "mine";
-    let query = "";
-    let openId = null;
-    let detailTab = "offers";
+    // Labels and icons for the three kinds of offers
+    const typeInfo = {
+        lend:     { label: "Lend",     action: "Request to borrow", icon: "repeat" },
+        rent:     { label: "Rent",     action: "Request to rent",   icon: "tag"    },
+        giveaway: { label: "Giveaway", action: "Claim",             icon: "gift"   }
+    };
+
+    // What the page remembers while you use it
+    let communities = [];     // from GET /communities
+    let posts = [];           // from GET /communities/{id}/posts
+    let joinRequests = [];    // from GET /communities/{id}/requests (admins only)
+    let tab = "mine";         // "mine" or "discover"
+    let query = "";           // what is typed in the search box
+    let openId = null;        // which community is open (null = the list)
+    let detailTab = "offers"; // "offers" or "requests"
+    let postFormOpen = false;
+    let searchTimer = null;
+
+    /* ----- small helpers ----- */
 
     function findCommunity(id) {
         return communities.find(function (c) { return c.id === id; });
@@ -494,6 +495,37 @@ if (communityApp) {
             .toUpperCase();
     }
 
+    function prettyKind(kind) {
+        return kind.charAt(0).toUpperCase() + kind.slice(1);
+    }
+
+    // "2h ago", "Yesterday" ...
+    function timeAgo(iso) {
+        let text = String(iso);
+        if (!/[zZ]|[+-]\d\d:?\d\d$/.test(text)) { text += "Z"; }
+        const seconds = Math.max(0, (Date.now() - new Date(text).getTime()) / 1000);
+        if (seconds < 60) { return "just now"; }
+        const minutes = Math.floor(seconds / 60);
+        if (minutes < 60) { return minutes + "m ago"; }
+        const hours = Math.floor(minutes / 60);
+        if (hours < 24) { return hours + "h ago"; }
+        const days = Math.floor(hours / 24);
+        return days === 1 ? "Yesterday" : days + " days ago";
+    }
+
+    // The coloured message line at the top of the page
+    communityApp.insertAdjacentHTML(
+        "afterbegin",
+        '<p id="communityNotice" class="community-notice" role="status" hidden></p>'
+    );
+    const notice = document.getElementById("communityNotice");
+
+    function notify(text, type) {
+        notice.textContent = text || "";
+        notice.className = "community-notice " + (type || "");
+        notice.hidden = !text;
+    }
+
     function setActiveTab(newTab) {
         tab = newTab;
         tabButtons.forEach(function (button) {
@@ -503,36 +535,101 @@ if (communityApp) {
         });
     }
 
+    // The page shows one of three views at a time
+    function showView(name) {
+        listView.hidden = name !== "list";
+        detailView.hidden = name !== "detail";
+        document.getElementById("communityForm").hidden = name !== "form";
+    }
+
+    /* ----- the "create community" form (built here, no HTML edits needed) ----- */
+
+    communityApp.insertAdjacentHTML(
+        "beforeend",
+        '<section id="communityForm" hidden>' +
+            '<button type="button" class="back-link" data-act="back">' +
+                '<i data-lucide="arrow-left"></i> Communities</button>' +
+            '<form class="inline-form" id="newCommunityForm" novalidate>' +
+                '<h2>Create a community</h2>' +
+                '<p class="note">You become its admin and can approve people who want to join.</p>' +
+                '<label for="cName">Name</label>' +
+                '<input id="cName" type="text" maxlength="150" placeholder="e.g. XYZ College">' +
+                '<label for="cKind">Type</label>' +
+                '<select id="cKind">' +
+                    '<option value="college">College</option>' +
+                    '<option value="hostel">Hostel</option>' +
+                    '<option value="department">Department</option>' +
+                    '<option value="club">Club</option>' +
+                    '<option value="neighborhood">Neighborhood</option>' +
+                '</select>' +
+                '<label for="cDescription">Description</label>' +
+                '<textarea id="cDescription" rows="3" maxlength="1000" ' +
+                    'placeholder="Who is this community for?"></textarea>' +
+                '<label for="cJoin">Who can join?</label>' +
+                '<select id="cJoin">' +
+                    '<option value="open">Anyone, instantly</option>' +
+                    '<option value="approval">Only people I approve</option>' +
+                '</select>' +
+                '<p class="form-message" id="communityFormMessage" aria-live="polite"></p>' +
+                '<div class="form-actions">' +
+                    '<button type="submit" class="mini-btn primary">Create community</button>' +
+                    '<button type="button" class="mini-btn" data-act="back">Cancel</button>' +
+                '</div>' +
+            '</form>' +
+        '</section>'
+    );
+
+    listView.querySelector(".content-head").insertAdjacentHTML(
+        "beforeend",
+        '<button type="button" class="mini-btn primary" data-act="new-community">+ Create community</button>'
+    );
+
+    /* ----- talking to the backend ----- */
+
+    async function loadCommunities() {
+        const path = query.trim()
+            ? "/communities?q=" + encodeURIComponent(query.trim())
+            : "/communities";
+        const data = await api(path);
+        if (data) { communities = data; }
+    }
+
+    async function loadDetailData() {
+        const c = findCommunity(openId);
+        try {
+            posts = (await api("/communities/" + openId + "/posts")) || [];
+            joinRequests = (c && c.my_role === "admin")
+                ? ((await api("/communities/" + openId + "/requests")) || [])
+                : [];
+        } catch (error) {
+            posts = [];
+            joinRequests = [];
+            notify(error.message, "error");
+        }
+    }
+
     /* ----- list view ----- */
 
     function actionButton(c) {
-        if (c.status === "member") {
+        if (c.my_status === "active") {
             return '<button type="button" class="card-action" data-act="open" data-id="' + c.id + '">Open</button>';
         }
-        if (c.status === "pending") {
+        if (c.my_status === "pending") {
             return '<button type="button" class="card-action" disabled>Request pending</button>';
         }
-        return c.join === "open"
+        return c.join_mode === "open"
             ? '<button type="button" class="card-action" data-act="join" data-id="' + c.id + '">Join</button>'
             : '<button type="button" class="card-action" data-act="request" data-id="' + c.id + '">Request to join</button>';
     }
 
     function renderList() {
 
-        const q = query.trim().toLowerCase();
+        const q = query.trim();
 
-        // While searching, look through every community
+        // While searching, show every match; otherwise show the chosen tab
         const items = communities.filter(function (c) {
-
-            const inTab = q !== "" || (tab === "mine" ? c.status === "member" : c.status !== "member");
-
-            const matches =
-                q === "" ||
-                c.name.toLowerCase().includes(q) ||
-                c.type.toLowerCase().includes(q) ||
-                c.desc.toLowerCase().includes(q);
-
-            return inTab && matches;
+            if (q !== "") { return true; }
+            return tab === "mine" ? c.my_status === "active" : c.my_status !== "active";
         });
 
         grid.innerHTML = items.map(function (c) {
@@ -542,17 +639,25 @@ if (communityApp) {
                         '<span class="c-logo">' + escapeHtml(initials(c.name)) + '</span>' +
                         '<div>' +
                             '<h3>' + escapeHtml(c.name) +
-                                (c.role === "admin" ? '<span class="role-badge">Admin</span>' : '') +
+                                (c.my_role === "admin" ? '<span class="role-badge">Admin</span>' : '') +
                             '</h3>' +
-                            '<p class="c-meta">' + escapeHtml(c.type) + ' &middot; ' +
-                                c.members.toLocaleString() + ' members</p>' +
+                            '<p class="c-meta">' + escapeHtml(prettyKind(c.kind)) + ' &middot; ' +
+                                c.member_count.toLocaleString() + ' members</p>' +
                         '</div>' +
                     '</div>' +
-                    '<p class="c-desc">' + escapeHtml(c.desc) + '</p>' +
+                    '<p class="c-desc">' + escapeHtml(c.description || "") + '</p>' +
                     actionButton(c) +
                 '</article>'
             );
         }).join("");
+
+        if (q !== "") {
+            emptyState.textContent = "No communities match your search.";
+        } else if (tab === "mine") {
+            emptyState.textContent = "You have not joined a community yet. Open the Discover tab, or create your own.";
+        } else {
+            emptyState.textContent = "No other communities yet. Create the first one!";
+        }
 
         emptyState.hidden = items.length !== 0;
         resultCount.textContent = items.length + (items.length === 1 ? " community" : " communities");
@@ -560,33 +665,42 @@ if (communityApp) {
         renderIcons();
     }
 
+    async function refreshList() {
+        try {
+            await loadCommunities();
+        } catch (error) {
+            notify(error.message, "error");
+        }
+        renderList();
+    }
+
     function showList() {
         openId = null;
-        detailView.hidden = true;
-        listView.hidden = false;
-        renderList();
+        postFormOpen = false;
+        showView("list");
+        refreshList();
     }
 
     /* ----- one community ----- */
 
     function offerCard(post) {
 
-        const info = typeInfo[post.type];
+        const info = typeInfo[post.terms] || typeInfo.lend;
 
         return (
-            '<article class="post-card type-' + post.type + '">' +
+            '<article class="post-card type-' + (post.terms || "lend") + '">' +
                 '<div class="post-thumb">' +
-                    '<i data-lucide="' + escapeHtml(post.icon) + '"></i>' +
+                    '<i data-lucide="' + info.icon + '"></i>' +
                     '<span class="badge">' + info.label + '</span>' +
-                    (post.price ? '<span class="price">' + escapeHtml(post.price) + '</span>' : '') +
+                    (post.price != null ? '<span class="price">\u20B9' + escapeHtml(post.price) + '/day</span>' : '') +
                 '</div>' +
                 '<div class="post-body">' +
                     '<h3>' + escapeHtml(post.title) + '</h3>' +
-                    '<p class="post-desc">' + escapeHtml(post.desc) + '</p>' +
+                    '<p class="post-desc">' + escapeHtml(post.description || "") + '</p>' +
                     '<div class="post-meta">' +
-                        '<span class="avatar">' + escapeHtml(initials(post.user)) + '</span>' +
-                        '<span>' + escapeHtml(post.user) + '</span>' +
-                        '<span>&middot;</span><span>' + escapeHtml(post.time) + '</span>' +
+                        '<span class="avatar">' + escapeHtml(initials(post.author_name)) + '</span>' +
+                        '<span>' + escapeHtml(post.author_name) + '</span>' +
+                        '<span>&middot;</span><span>' + escapeHtml(timeAgo(post.created_at)) + '</span>' +
                     '</div>' +
                     '<button type="button" class="card-action">' + info.action + '</button>' +
                 '</div>' +
@@ -603,11 +717,11 @@ if (communityApp) {
                 '</div>' +
                 '<div class="post-body">' +
                     '<h3>' + escapeHtml(post.title) + '</h3>' +
-                    '<p class="post-desc">' + escapeHtml(post.desc) + '</p>' +
+                    '<p class="post-desc">' + escapeHtml(post.description || "") + '</p>' +
                     '<div class="post-meta">' +
-                        '<span class="avatar">' + escapeHtml(initials(post.user)) + '</span>' +
-                        '<span>' + escapeHtml(post.user) + '</span>' +
-                        '<span>&middot;</span><span>' + escapeHtml(post.time) + '</span>' +
+                        '<span class="avatar">' + escapeHtml(initials(post.author_name)) + '</span>' +
+                        '<span>' + escapeHtml(post.author_name) + '</span>' +
+                        '<span>&middot;</span><span>' + escapeHtml(timeAgo(post.created_at)) + '</span>' +
                     '</div>' +
                     '<button type="button" class="card-action">Offer help</button>' +
                 '</div>' +
@@ -617,34 +731,77 @@ if (communityApp) {
 
     function adminPanel() {
 
-        const rows = pendingMembers.map(function (person, index) {
+        const rows = joinRequests.map(function (person) {
             return (
                 '<div class="member-row">' +
                     '<span class="avatar avatar-lg">' + escapeHtml(initials(person.name)) + '</span>' +
                     '<div class="grow"><strong>' + escapeHtml(person.name) + '</strong><br>' +
-                        '<span class="note">' + escapeHtml(person.note) + '</span></div>' +
-                    '<button type="button" class="mini-btn primary" data-act="approve" data-i="' + index + '">Approve</button>' +
-                    '<button type="button" class="mini-btn" data-act="decline" data-i="' + index + '">Decline</button>' +
+                        '<span class="note">' + escapeHtml(person.email) + '</span></div>' +
+                    '<button type="button" class="mini-btn primary" data-act="approve" data-uid="' + person.user_id + '">Approve</button>' +
+                    '<button type="button" class="mini-btn" data-act="decline" data-uid="' + person.user_id + '">Decline</button>' +
                 '</div>'
             );
         }).join("");
 
         return (
             '<section class="admin-panel">' +
-                '<h2>Admin: join requests (' + pendingMembers.length + ')</h2>' +
+                '<h2>Admin: join requests (' + joinRequests.length + ')</h2>' +
                 (rows || '<p class="note">No one is waiting for approval.</p>') +
             '</section>'
+        );
+    }
+
+    function postFormHtml() {
+
+        const isOffer = detailTab === "offers";
+
+        return (
+            '<form class="inline-form" id="postForm" novalidate>' +
+                '<h2>' + (isOffer ? 'New offer' : 'New request') + '</h2>' +
+                '<label for="postTitle">Title</label>' +
+                '<input id="postTitle" type="text" maxlength="150" placeholder="' +
+                    (isOffer ? 'e.g. Canon DSLR camera' : 'e.g. Need a drafter for Friday') + '">' +
+                '<label for="postDescription">Description</label>' +
+                '<textarea id="postDescription" rows="3" maxlength="2000" placeholder="Add any details"></textarea>' +
+                (isOffer
+                    ? '<label for="postTerms">What do you want to do with it?</label>' +
+                      '<select id="postTerms">' +
+                          '<option value="lend">Lend it</option>' +
+                          '<option value="rent">Rent it out</option>' +
+                          '<option value="giveaway">Give it away</option>' +
+                      '</select>' +
+                      '<div id="priceField" hidden>' +
+                          '<label for="postPrice">Price per day (\u20B9)</label>' +
+                          '<input id="postPrice" type="number" min="0" step="1" placeholder="e.g. 50">' +
+                      '</div>'
+                    : '') +
+                '<p class="form-message" id="postFormMessage" aria-live="polite"></p>' +
+                '<div class="form-actions">' +
+                    '<button type="submit" class="mini-btn primary">Post</button>' +
+                    '<button type="button" class="mini-btn" data-act="cancel-post">Cancel</button>' +
+                '</div>' +
+            '</form>'
         );
     }
 
     function renderDetail() {
 
         const c = findCommunity(openId);
-        const isAdmin = c.role === "admin";
 
-        const feedHtml = detailTab === "offers"
-            ? sampleOffers.map(offerCard).join("")
-            : sampleRequests.map(requestCard).join("");
+        if (!c) {
+            showList();
+            return;
+        }
+
+        const isAdmin = c.my_role === "admin";
+
+        const offers = posts.filter(function (p) { return p.kind === "offer"; });
+        const requests = posts.filter(function (p) { return p.kind === "request"; });
+
+        const shown = detailTab === "offers" ? offers : requests;
+        const feedHtml = shown.length
+            ? shown.map(detailTab === "offers" ? offerCard : requestCard).join("")
+            : '<p class="empty-state">Nothing here yet. Be the first to post!</p>';
 
         detailView.innerHTML =
             '<button type="button" class="back-link" data-act="back">' +
@@ -655,68 +812,179 @@ if (communityApp) {
                 '<div class="grow">' +
                     '<h1>' + escapeHtml(c.name) +
                         (isAdmin ? '<span class="role-badge">Admin</span>' : '') + '</h1>' +
-                    '<p class="c-meta">' + escapeHtml(c.type) + ' &middot; ' +
-                        c.members.toLocaleString() + ' members</p>' +
-                    '<p class="detail-desc">' + escapeHtml(c.desc) + '</p>' +
+                    '<p class="c-meta">' + escapeHtml(prettyKind(c.kind)) + ' &middot; ' +
+                        c.member_count.toLocaleString() + ' members</p>' +
+                    '<p class="detail-desc">' + escapeHtml(c.description || "") + '</p>' +
                 '</div>' +
-                (isAdmin ? '' : '<button type="button" class="mini-btn" data-act="leave">Leave</button>') +
             '</div>' +
 
             (isAdmin ? adminPanel() : '') +
 
             '<div class="tabs">' +
-                '<button type="button" class="tab' + (detailTab === "offers" ? ' active' : '') + '" data-dtab="offers">Offers</button>' +
-                '<button type="button" class="tab' + (detailTab === "requests" ? ' active' : '') + '" data-dtab="requests">Requests</button>' +
-                // TODO: link these to post.html once that page exists
-                '<a class="post-button" href="#"><i data-lucide="plus"></i><span>' +
-                    (detailTab === "offers" ? 'New offer' : 'New request') + '</span></a>' +
+                '<button type="button" class="tab' + (detailTab === "offers" ? ' active' : '') +
+                    '" data-dtab="offers">Offers (' + offers.length + ')</button>' +
+                '<button type="button" class="tab' + (detailTab === "requests" ? ' active' : '') +
+                    '" data-dtab="requests">Requests (' + requests.length + ')</button>' +
+                '<button type="button" class="post-button" data-act="new-post"><i data-lucide="plus"></i><span>' +
+                    (detailTab === "offers" ? 'New offer' : 'New request') + '</span></button>' +
             '</div>' +
+
+            (postFormOpen ? postFormHtml() : '') +
 
             '<section class="feed" aria-label="Community posts">' + feedHtml + '</section>';
 
         renderIcons();
     }
 
-    function showDetail(id) {
+    async function showDetail(id) {
         openId = id;
         detailTab = "offers";
-        listView.hidden = true;
-        detailView.hidden = false;
+        postFormOpen = false;
+        notify("");
+        showView("detail");
+        detailView.innerHTML = '<p class="note">Loading...</p>';
+        await loadDetailData();
         renderDetail();
         window.scrollTo(0, 0);
     }
 
+    /* ----- actions ----- */
+
+    async function joinCommunity(id) {
+        try {
+            const result = await api("/communities/" + id + "/join", { method: "POST" });
+            if (!result) { return; }
+            await loadCommunities();
+            if (result.status === "active") {
+                setActiveTab("mine");
+                await showDetail(id);
+                notify("You joined the community.", "success");
+            } else {
+                renderList();
+                notify("Request sent. The admin will review it.", "success");
+            }
+        } catch (error) {
+            notify(error.message, "error");
+        }
+    }
+
+    async function decideRequest(userId, action) {
+        try {
+            await api("/communities/" + openId + "/requests/" + userId, {
+                method: "PATCH",
+                body: JSON.stringify({ action: action })
+            });
+            await loadCommunities();
+            await loadDetailData();
+            renderDetail();
+            notify(action === "approve" ? "Member approved." : "Request declined.", "success");
+        } catch (error) {
+            notify(error.message, "error");
+        }
+    }
+
+    async function submitCommunity(form) {
+
+        const message = document.getElementById("communityFormMessage");
+        const name = document.getElementById("cName").value.trim();
+        const description = document.getElementById("cDescription").value.trim();
+
+        if (name.length < 3) {
+            showMessage(message, "Please enter a name of at least 3 characters.", "error");
+            return;
+        }
+
+        const button = form.querySelector("button[type=submit]");
+        button.disabled = true;
+
+        try {
+            const created = await api("/communities", {
+                method: "POST",
+                body: JSON.stringify({
+                    name: name,
+                    kind: document.getElementById("cKind").value,
+                    description: description || null,
+                    join_mode: document.getElementById("cJoin").value
+                })
+            });
+
+            if (created) {
+                form.reset();
+                showMessage(message, "", "");
+                query = "";
+                searchInput.value = "";
+                setActiveTab("mine");
+                await loadCommunities();
+                await showDetail(created.id);
+                notify("Community created. You are its admin.", "success");
+            }
+        } catch (error) {
+            showMessage(message, error.message, "error");
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    async function submitPost(form) {
+
+        const message = document.getElementById("postFormMessage");
+        const isOffer = detailTab === "offers";
+        const title = document.getElementById("postTitle").value.trim();
+        const description = document.getElementById("postDescription").value.trim();
+
+        if (title.length < 3) {
+            showMessage(message, "Please enter a title of at least 3 characters.", "error");
+            return;
+        }
+
+        const body = {
+            title: title,
+            description: description || null,
+            kind: isOffer ? "offer" : "request"
+        };
+
+        if (isOffer) {
+            body.terms = document.getElementById("postTerms").value;
+            if (body.terms === "rent") {
+                const price = document.getElementById("postPrice").value;
+                if (price === "" || Number(price) < 0) {
+                    showMessage(message, "Please enter the rental price.", "error");
+                    return;
+                }
+                body.price = Number(price);
+            }
+        }
+
+        const button = form.querySelector("button[type=submit]");
+        button.disabled = true;
+
+        try {
+            const created = await api("/communities/" + openId + "/posts", {
+                method: "POST",
+                body: JSON.stringify(body)
+            });
+
+            if (created) {
+                postFormOpen = false;
+                await loadDetailData();
+                renderDetail();
+                notify("Posted.", "success");
+                window.scrollTo(0, 0);
+            }
+        } catch (error) {
+            showMessage(message, error.message, "error");
+            button.disabled = false;
+        }
+    }
+
     /* ----- events ----- */
 
-    grid.addEventListener("click", function (event) {
-
-        const button = event.target.closest("button[data-act]");
-        if (!button) { return; }
-
-        const c = findCommunity(button.dataset.id);
-
-        if (button.dataset.act === "open") {
-            showDetail(c.id);
-        }
-
-        if (button.dataset.act === "join") {
-            c.status = "member";
-            c.role = "member";
-            c.members += 1;
-            showDetail(c.id);
-        }
-
-        if (button.dataset.act === "request") {
-            c.status = "pending";
-            renderList();
-        }
-    });
-
-    detailView.addEventListener("click", function (event) {
+    communityApp.addEventListener("click", function (event) {
 
         const tabButton = event.target.closest("[data-dtab]");
         if (tabButton) {
             detailTab = tabButton.dataset.dtab;
+            postFormOpen = false;
             renderDetail();
             return;
         }
@@ -724,41 +992,68 @@ if (communityApp) {
         const button = event.target.closest("button[data-act]");
         if (!button) { return; }
 
-        const c = findCommunity(openId);
         const act = button.dataset.act;
 
-        if (act === "back") {
-            showList();
+        if (act === "open") { showDetail(Number(button.dataset.id)); }
+        if (act === "join" || act === "request") { joinCommunity(Number(button.dataset.id)); }
+        if (act === "back") { notify(""); showList(); }
+
+        if (act === "new-community") {
+            notify("");
+            showView("form");
+            document.getElementById("cName").focus();
+            renderIcons();
         }
 
-        if (act === "leave") {
-            c.status = "none";
-            c.role = "";
-            c.members -= 1;
-            setActiveTab("discover");
-            showList();
+        if (act === "new-post") {
+            postFormOpen = true;
+            renderDetail();
+            document.getElementById("postTitle").focus();
+        }
+
+        if (act === "cancel-post") {
+            postFormOpen = false;
+            renderDetail();
         }
 
         if (act === "approve" || act === "decline") {
-            if (act === "approve") { c.members += 1; }
-            pendingMembers.splice(Number(button.dataset.i), 1);
-            renderDetail();
+            decideRequest(Number(button.dataset.uid), act);
+        }
+    });
+
+    communityApp.addEventListener("submit", async function (event) {
+        event.preventDefault();
+        if (event.target.id === "newCommunityForm") { await submitCommunity(event.target); }
+        if (event.target.id === "postForm") { await submitPost(event.target); }
+    });
+
+    // Show the price box only when "Rent it out" is chosen
+    communityApp.addEventListener("change", function (event) {
+        if (event.target.id === "postTerms") {
+            document.getElementById("priceField").hidden = event.target.value !== "rent";
         }
     });
 
     tabButtons.forEach(function (button) {
         button.addEventListener("click", function () {
             setActiveTab(button.dataset.ctab);
+            notify("");
             showList();
         });
     });
 
+    // Search the backend 0.25 seconds after you stop typing
     searchInput.addEventListener("input", function () {
-        query = searchInput.value;
-        if (openId !== null) { showList(); } else { renderList(); }
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(function () {
+            query = searchInput.value;
+            notify("");
+            showList();
+        }, 250);
     });
 
-    renderList();
+    grid.innerHTML = '<p class="note">Loading communities...</p>';
+    refreshList();
 }
 
 

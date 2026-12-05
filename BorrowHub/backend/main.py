@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy import text, func, or_
@@ -76,8 +76,8 @@ def get_current_user(creds: HTTPAuthorizationCredentials = Depends(bearer),
         raise HTTPException(status_code=401, detail="User not found")
     return user
 
-def post_to_dict(p):
-    return {
+def post_to_dict(p, viewer=None, db=None):
+    data = {
         "id": p.id,
         "kind": p.kind,
         "title": p.title,
@@ -87,7 +87,29 @@ def post_to_dict(p):
         "status": p.status,
         "created_at": p.created_at,
         "author_name": p.author.name,
+        "author_id": p.author_id,
+        "community_id": p.community_id,
+        "is_mine": False,
+        "offer_count": 0,
+        "i_offered": False,
+        "i_requested": False,
     }
+    # Extra facts that depend on WHO is looking at the post
+    if viewer is not None and db is not None:
+        data["is_mine"] = p.author_id == viewer.id
+        if p.kind == "request":
+            data["offer_count"] = db.query(models.HelpOffer).filter(
+                models.HelpOffer.post_id == p.id).count()
+            data["i_offered"] = db.query(models.HelpOffer).filter(
+                models.HelpOffer.post_id == p.id,
+                models.HelpOffer.helper_id == viewer.id).first() is not None
+        else:
+            data["i_requested"] = db.query(models.BorrowRequest).filter(
+                models.BorrowRequest.post_id == p.id,
+                models.BorrowRequest.requester_id == viewer.id,
+                models.BorrowRequest.status.in_(["pending", "approved", "active"]),
+            ).first() is not None
+    return data
 
 @app.post("/posts", response_model=schemas.PostOut, status_code=201)
 def create_post(data: schemas.PostCreate,
@@ -107,7 +129,7 @@ def create_post(data: schemas.PostCreate,
     db.add(post)
     db.commit()
     db.refresh(post)
-    return post_to_dict(post)
+    return post_to_dict(post, current_user, db)
 
 @app.get("/posts", response_model=list[schemas.PostOut])
 def list_posts(terms: str | None = None,
@@ -124,7 +146,7 @@ def list_posts(terms: str | None = None,
         query = query.filter(models.Post.title.ilike(f"%{q}%"))
 
     posts = query.order_by(models.Post.created_at.desc()).limit(50).all()
-    return [post_to_dict(p) for p in posts]
+    return [post_to_dict(p, current_user, db) for p in posts]
 
 @app.get("/me", response_model=schemas.UserOut)
 def me(current_user: models.User = Depends(get_current_user)):
@@ -318,7 +340,7 @@ def create_community_post(community_id: int,
     db.add(post)
     db.commit()
     db.refresh(post)
-    return post_to_dict(post)
+    return post_to_dict(post, current_user, db)
 
 
 @app.get("/communities/{community_id}/posts", response_model=list[schemas.PostOut])
@@ -334,7 +356,7 @@ def list_community_posts(community_id: int,
     if kind:
         query = query.filter(models.Post.kind == kind)
     posts = query.order_by(models.Post.created_at.desc()).limit(50).all()
-    return [post_to_dict(p) for p in posts]
+    return [post_to_dict(p, current_user, db) for p in posts]
 
 # ---------------------------------------------------------
 # Borrow requests
@@ -452,3 +474,101 @@ def act_on_request(request_id: int,
     db.commit()
     db.refresh(req)
     return request_to_dict(req, current_user)
+
+
+# ---------------------------------------------------------
+# Offer help on a request post
+# ---------------------------------------------------------
+
+def offer_to_dict(o):
+    return {
+        "id": o.id,
+        "post_id": o.post_id,
+        "helper_name": o.helper.name,
+        "message": o.message,
+        "created_at": o.created_at,
+    }
+
+
+@app.post("/posts/{post_id}/offers", response_model=schemas.HelpOfferOut, status_code=201)
+def offer_help(post_id: int,
+               data: schemas.HelpOfferCreate,
+               db: Session = Depends(get_db),
+               current_user: models.User = Depends(get_current_user)):
+    post = db.get(models.Post, post_id)
+    if not post or post.kind != "request":
+        raise HTTPException(status_code=404, detail="Request not found")
+    if post.author_id == current_user.id:
+        raise HTTPException(status_code=400, detail="You cannot offer help on your own request")
+    if post.community_id is not None:
+        require_active_member(db, current_user, post.community_id)
+    if post.status != "open":
+        raise HTTPException(status_code=409, detail="This request is closed")
+
+    already = db.query(models.HelpOffer).filter(
+        models.HelpOffer.post_id == post.id,
+        models.HelpOffer.helper_id == current_user.id,
+    ).first()
+    if already:
+        raise HTTPException(status_code=409, detail="You already offered help on this request")
+
+    offer = models.HelpOffer(post_id=post.id, helper_id=current_user.id,
+                             message=(data.message or "").strip() or None)
+    db.add(offer)
+    db.commit()
+    db.refresh(offer)
+    return offer_to_dict(offer)
+
+
+@app.get("/posts/{post_id}/offers", response_model=list[schemas.HelpOfferOut])
+def list_offers(post_id: int,
+                db: Session = Depends(get_db),
+                current_user: models.User = Depends(get_current_user)):
+    post = db.get(models.Post, post_id)
+    if not post or post.kind != "request":
+        raise HTTPException(status_code=404, detail="Request not found")
+    # Only the person who asked can see who offered
+    if post.author_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Only the person who asked can see the offers")
+    offers = (db.query(models.HelpOffer)
+                .filter(models.HelpOffer.post_id == post.id)
+                .order_by(models.HelpOffer.created_at.desc())
+                .all())
+    return [offer_to_dict(o) for o in offers]
+
+
+# ---------------------------------------------------------
+# Delete a post (the author, or the community admin)
+# ---------------------------------------------------------
+
+@app.delete("/posts/{post_id}", status_code=204)
+def delete_post(post_id: int,
+                db: Session = Depends(get_db),
+                current_user: models.User = Depends(get_current_user)):
+    post = db.get(models.Post, post_id)
+    if not post:
+        raise HTTPException(status_code=404, detail="Post not found")
+
+    is_author = post.author_id == current_user.id
+    is_admin = False
+    if post.community_id is not None:
+        m = get_membership(db, current_user.id, post.community_id)
+        is_admin = bool(m and m.status == "active" and m.role == "admin")
+    if not (is_author or is_admin):
+        raise HTTPException(status_code=403, detail="You can only delete your own posts")
+
+    # Do not delete an item that is promised or currently with someone
+    busy = db.query(models.BorrowRequest).filter(
+        models.BorrowRequest.post_id == post.id,
+        models.BorrowRequest.status.in_(["approved", "active"]),
+    ).first()
+    if busy:
+        raise HTTPException(status_code=409,
+                            detail="This item is reserved or lent out. Finish or cancel that first.")
+
+    # Remove things that point at this post, then the post itself
+    db.query(models.HelpOffer).filter(models.HelpOffer.post_id == post.id).delete()
+    db.query(models.BorrowRequest).filter(models.BorrowRequest.post_id == post.id).delete()
+    db.delete(post)
+    db.commit()
+    return Response(status_code=204)

@@ -687,3 +687,51 @@ button.avatar { border: none; cursor: pointer; font-family: inherit; }
 }
 
 .menu-panel a:hover { background: var(--background); color: var(--primary); }
+
+
+/* =========================
+   8. MOBILE TOP BAR: edge to edge
+========================= */
+
+@media (max-width: 900px) {
+
+    .topbar {
+        padding: 10px 12px 12px;
+        gap: 10px 12px;
+    }
+
+    /* The search sits in a tinted band that touches both screen edges */
+    .search {
+        order: 3;
+        flex: 1 0 calc(100% + 24px);
+        max-width: none;
+
+        margin: 0 -12px -12px;      /* cancel the bar's side padding */
+        padding: 0 12px 12px;
+        background: var(--background);
+    }
+
+    .search svg {
+        left: 26px;
+        top: calc(50% - 6px);       /* centre on the input, not the band */
+    }
+
+    .search input {
+        height: 42px;
+        background: #ffffff;
+    }
+
+    .layout {
+        padding-left: 12px;
+        padding-right: 12px;
+    }
+
+    .filters {
+        margin: 0 -12px;
+        padding: 0 12px 4px;
+    }
+
+    .sidebar {
+        min-width: 0;
+    }
+}

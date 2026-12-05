@@ -481,6 +481,7 @@ if (communityApp) {
     let detailTab = "offers"; // "offers" or "requests"
     let postFormOpen = false;
     let searchTimer = null;
+    let offersByPost = {};    // postId -> people who offered help (opened by the asker)
 
     /* ----- small helpers ----- */
 
@@ -685,7 +686,60 @@ if (communityApp) {
 
     /* ----- one community ----- */
 
-    function offerCard(post) {
+    // Buttons at the bottom of a post card. What you see depends on who you are.
+    function postButtons(post, c) {
+
+        const id = post.id;
+        const canDelete = post.is_mine || (c && c.my_role === "admin");
+        let main = "";
+
+        if (post.kind === "offer") {
+            const info = typeInfo[post.terms] || typeInfo.lend;
+            if (post.is_mine) {
+                main = "";
+            } else if (post.i_requested) {
+                main = '<button type="button" class="card-action" disabled>Request sent</button>';
+            } else {
+                main = '<button type="button" class="card-action" data-act="borrow" data-id="' + id + '">' +
+                    info.action + '</button>';
+            }
+        } else {
+            if (post.is_mine) {
+                main = post.offer_count > 0
+                    ? '<button type="button" class="card-action" data-act="view-offers" data-id="' + id + '">' +
+                        (offersByPost[id] ? 'Hide offers' : 'View offers (' + post.offer_count + ')') + '</button>'
+                    : '<button type="button" class="card-action" disabled>No offers yet</button>';
+            } else if (post.i_offered) {
+                main = '<button type="button" class="card-action" disabled>Offer sent</button>';
+            } else {
+                main = '<button type="button" class="card-action" data-act="help" data-id="' + id + '">Offer help</button>';
+            }
+        }
+
+        const del = canDelete
+            ? '<button type="button" class="card-action danger" data-act="delete-post" data-id="' + id +
+              '" aria-label="Delete post"><i data-lucide="trash-2"></i><span>Delete</span></button>'
+            : '';
+
+        return '<div class="card-actions">' + main + del + '</div>';
+    }
+
+    // The list of people who offered help (only the asker can open it)
+    function offersList(post) {
+        const offers = offersByPost[post.id];
+        if (!offers) { return ""; }
+        return '<div class="offer-list">' + offers.map(function (o) {
+            return (
+                '<div class="offer-row">' +
+                    '<span class="avatar">' + escapeHtml(initials(o.helper_name)) + '</span>' +
+                    '<div class="grow"><strong>' + escapeHtml(o.helper_name) + '</strong>' +
+                        '<p class="note">' + escapeHtml(o.message || "Happy to help!") + '</p></div>' +
+                '</div>'
+            );
+        }).join("") + '</div>';
+    }
+
+    function offerCard(post, c) {
 
         const info = typeInfo[post.terms] || typeInfo.lend;
 
@@ -701,16 +755,16 @@ if (communityApp) {
                     '<p class="post-desc">' + escapeHtml(post.description || "") + '</p>' +
                     '<div class="post-meta">' +
                         '<span class="avatar">' + escapeHtml(initials(post.author_name)) + '</span>' +
-                        '<span>' + escapeHtml(post.author_name) + '</span>' +
+                        '<span>' + escapeHtml(post.is_mine ? "You" : post.author_name) + '</span>' +
                         '<span>&middot;</span><span>' + escapeHtml(timeAgo(post.created_at)) + '</span>' +
                     '</div>' +
-                    '<button type="button" class="card-action">' + info.action + '</button>' +
+                    postButtons(post, c) +
                 '</div>' +
             '</article>'
         );
     }
 
-    function requestCard(post) {
+    function requestCard(post, c) {
         return (
             '<article class="post-card type-request">' +
                 '<div class="post-thumb">' +
@@ -722,10 +776,11 @@ if (communityApp) {
                     '<p class="post-desc">' + escapeHtml(post.description || "") + '</p>' +
                     '<div class="post-meta">' +
                         '<span class="avatar">' + escapeHtml(initials(post.author_name)) + '</span>' +
-                        '<span>' + escapeHtml(post.author_name) + '</span>' +
+                        '<span>' + escapeHtml(post.is_mine ? "You" : post.author_name) + '</span>' +
                         '<span>&middot;</span><span>' + escapeHtml(timeAgo(post.created_at)) + '</span>' +
                     '</div>' +
-                    '<button type="button" class="card-action">Offer help</button>' +
+                    postButtons(post, c) +
+                    offersList(post) +
                 '</div>' +
             '</article>'
         );
@@ -802,7 +857,9 @@ if (communityApp) {
 
         const shown = detailTab === "offers" ? offers : requests;
         const feedHtml = shown.length
-            ? shown.map(detailTab === "offers" ? offerCard : requestCard).join("")
+            ? shown.map(function (p) {
+                return (detailTab === "offers" ? offerCard : requestCard)(p, c);
+            }).join("")
             : '<p class="empty-state">Nothing here yet. Be the first to post!</p>';
 
         detailView.innerHTML =
@@ -842,6 +899,7 @@ if (communityApp) {
         openId = id;
         detailTab = "offers";
         postFormOpen = false;
+        offersByPost = {};
         notify("");
         showView("detail");
         detailView.innerHTML = '<p class="note">Loading...</p>';
@@ -883,6 +941,73 @@ if (communityApp) {
         } catch (error) {
             notify(error.message, "error");
         }
+    }
+
+    // Ask for an item (lend / rent / giveaway) -> POST /posts/{id}/requests
+    async function requestItem(id) {
+        const text = window.prompt("Add a short message for the owner (optional):", "");
+        if (text === null) { return; }
+        try {
+            await api("/posts/" + id + "/requests", {
+                method: "POST",
+                body: JSON.stringify({ message: text.trim() || null })
+            });
+            await loadDetailData();
+            renderDetail();
+            notify("Request sent. The owner will review it.", "success");
+        } catch (error) {
+            notify(error.message, "error");
+        }
+        window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    // Offer help on someone's request -> POST /posts/{id}/offers
+    async function offerHelp(id) {
+        const text = window.prompt("Add a short message (optional):", "");
+        if (text === null) { return; }
+        try {
+            await api("/posts/" + id + "/offers", {
+                method: "POST",
+                body: JSON.stringify({ message: text.trim() || null })
+            });
+            await loadDetailData();
+            renderDetail();
+            notify("Your offer was sent.", "success");
+        } catch (error) {
+            notify(error.message, "error");
+        }
+        window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    // The asker opens/closes the list of helpers -> GET /posts/{id}/offers
+    async function toggleOffers(id) {
+        if (offersByPost[id]) {
+            delete offersByPost[id];
+            renderDetail();
+            return;
+        }
+        try {
+            offersByPost[id] = (await api("/posts/" + id + "/offers")) || [];
+            renderDetail();
+        } catch (error) {
+            notify(error.message, "error");
+            window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+    }
+
+    // Delete a post -> DELETE /posts/{id}
+    async function deletePost(id) {
+        if (!window.confirm("Delete this post? This cannot be undone.")) { return; }
+        try {
+            await api("/posts/" + id, { method: "DELETE" });
+            delete offersByPost[id];
+            await loadDetailData();
+            renderDetail();
+            notify("Post deleted.", "success");
+        } catch (error) {
+            notify(error.message, "error");
+        }
+        window.scrollTo({ top: 0, behavior: "smooth" });
     }
 
     async function submitCommunity(form) {
@@ -1021,6 +1146,11 @@ if (communityApp) {
         if (act === "approve" || act === "decline") {
             decideRequest(Number(button.dataset.uid), act);
         }
+
+        if (act === "borrow") { requestItem(Number(button.dataset.id)); }
+        if (act === "help") { offerHelp(Number(button.dataset.id)); }
+        if (act === "view-offers") { toggleOffers(Number(button.dataset.id)); }
+        if (act === "delete-post") { deletePost(Number(button.dataset.id)); }
     });
 
     communityApp.addEventListener("submit", async function (event) {

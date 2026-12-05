@@ -40,6 +40,12 @@ class PostOut(BaseModel):
     status: str
     created_at: datetime
     author_name: str
+    author_id: int = 0
+    community_id: Optional[int] = None
+    is_mine: bool = False        # did the logged-in user write this post?
+    offer_count: int = 0         # how many people offered help (requests)
+    i_offered: bool = False      # have I already offered help? (requests)
+    i_requested: bool = False    # do I already have an open borrow request? (offers)
 
 class CommunityCreate(BaseModel):
     name: str = Field(min_length=3, max_length=150)
@@ -84,4 +90,15 @@ class BorrowRequestOut(BaseModel):
     message: Optional[str]
     other_name: str
     i_am_owner: bool
+    created_at: datetime
+
+
+class HelpOfferCreate(BaseModel):
+    message: Optional[str] = Field(default=None, max_length=500)
+
+class HelpOfferOut(BaseModel):
+    id: int
+    post_id: int
+    helper_name: str
+    message: Optional[str]
     created_at: datetime

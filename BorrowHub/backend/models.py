@@ -67,3 +67,21 @@ class BorrowRequest(Base):
 
     post = relationship("Post")
     requester = relationship("User")
+
+
+class HelpOffer(Base):
+    """Someone offering to help with a request post (kind="request")."""
+    __tablename__ = "help_offers"
+
+    id = Column(Integer, primary_key=True, index=True)
+    post_id = Column(Integer, ForeignKey("posts.id"), nullable=False, index=True)
+    helper_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    message = Column(Text)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("post_id", "helper_id", name="one_offer_per_helper"),
+    )
+
+    post = relationship("Post")
+    helper = relationship("User")

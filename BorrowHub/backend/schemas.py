@@ -68,3 +68,20 @@ class CommunityPostCreate(BaseModel):
 
 class RequestDecision(BaseModel):
     action: Literal["approve", "decline"]
+
+class BorrowRequestCreate(BaseModel):
+    message: Optional[str] = Field(default=None, max_length=500)
+
+class BorrowAction(BaseModel):
+    action: Literal["approve", "decline", "handover", "return", "cancel"]
+
+class BorrowRequestOut(BaseModel):
+    id: int
+    post_id: int
+    post_title: str
+    terms: Optional[str]
+    status: str
+    message: Optional[str]
+    other_name: str
+    i_am_owner: bool
+    created_at: datetime

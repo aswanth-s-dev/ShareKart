@@ -1,7 +1,7 @@
 from fastapi import FastAPI, Depends, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
-from sqlalchemy import text, func
+from sqlalchemy import text, func, or_
 from sqlalchemy.orm import Session
 import jwt
 
@@ -335,3 +335,120 @@ def list_community_posts(community_id: int,
         query = query.filter(models.Post.kind == kind)
     posts = query.order_by(models.Post.created_at.desc()).limit(50).all()
     return [post_to_dict(p) for p in posts]
+
+# ---------------------------------------------------------
+# Borrow requests
+# ---------------------------------------------------------
+
+# action -> (who may do it, stages it is allowed from, stage it moves to)
+TRANSITIONS = {
+    "approve":  ("owner",     ("pending",),            "approved"),
+    "decline":  ("owner",     ("pending",),            "declined"),
+    "cancel":   ("requester", ("pending", "approved"), "cancelled"),
+    "handover": ("owner",     ("approved",),           "active"),
+    "return":   ("owner",     ("active",),             "returned"),
+}
+
+
+def request_to_dict(r, viewer):
+    i_am_owner = r.post.author_id == viewer.id
+    other = r.requester if i_am_owner else r.post.author
+    return {
+        "id": r.id,
+        "post_id": r.post_id,
+        "post_title": r.post.title,
+        "terms": r.post.terms,
+        "status": r.status,
+        "message": r.message,
+        "other_name": other.name,
+        "i_am_owner": i_am_owner,
+        "created_at": r.created_at,
+    }
+
+
+def update_post_status(req, post):
+    # keep the item's own status in step with its request
+    if req.status == "approved":
+        post.status = "reserved"
+    elif req.status == "active":
+        post.status = "given" if post.terms == "giveaway" else "lent"
+    elif req.status == "returned":
+        post.status = "open"
+    elif req.status in ("cancelled", "declined") and post.status == "reserved":
+        post.status = "open"
+
+
+@app.post("/posts/{post_id}/requests", response_model=schemas.BorrowRequestOut, status_code=201)
+def request_item(post_id: int,
+                 data: schemas.BorrowRequestCreate,
+                 db: Session = Depends(get_db),
+                 current_user: models.User = Depends(get_current_user)):
+    post = db.get(models.Post, post_id)
+    if not post or post.kind != "offer":
+        raise HTTPException(status_code=404, detail="Offer not found")
+    if post.author_id == current_user.id:
+        raise HTTPException(status_code=400, detail="You cannot request your own item")
+    if post.community_id is not None:
+        require_active_member(db, current_user, post.community_id)
+    if post.status != "open":
+        raise HTTPException(status_code=409, detail="This item is not available right now")
+
+    already = db.query(models.BorrowRequest).filter(
+        models.BorrowRequest.post_id == post.id,
+        models.BorrowRequest.requester_id == current_user.id,
+        models.BorrowRequest.status.in_(["pending", "approved", "active"]),
+    ).first()
+    if already:
+        raise HTTPException(status_code=409, detail="You already have an open request for this item")
+
+    req = models.BorrowRequest(post_id=post.id, requester_id=current_user.id, message=data.message)
+    db.add(req)
+    db.commit()
+    db.refresh(req)
+    return request_to_dict(req, current_user)
+
+
+@app.get("/me/requests", response_model=list[schemas.BorrowRequestOut])
+def my_requests(db: Session = Depends(get_db),
+                current_user: models.User = Depends(get_current_user)):
+    rows = (db.query(models.BorrowRequest)
+              .join(models.Post, models.Post.id == models.BorrowRequest.post_id)
+              .filter(or_(models.BorrowRequest.requester_id == current_user.id,
+                          models.Post.author_id == current_user.id))
+              .order_by(models.BorrowRequest.created_at.desc())
+              .limit(100)
+              .all())
+    return [request_to_dict(r, current_user) for r in rows]
+
+
+@app.patch("/requests/{request_id}", response_model=schemas.BorrowRequestOut)
+def act_on_request(request_id: int,
+                   data: schemas.BorrowAction,
+                   db: Session = Depends(get_db),
+                   current_user: models.User = Depends(get_current_user)):
+    req = db.get(models.BorrowRequest, request_id)
+    if not req:
+        raise HTTPException(status_code=404, detail="Request not found")
+
+    post = req.post
+    is_owner = post.author_id == current_user.id
+    is_requester = req.requester_id == current_user.id
+    if not (is_owner or is_requester):
+        raise HTTPException(status_code=404, detail="Request not found")
+
+    who, allowed_from, new_status = TRANSITIONS[data.action]
+
+    if (who == "owner" and not is_owner) or (who == "requester" and not is_requester):
+        raise HTTPException(status_code=403, detail="You are not allowed to do this")
+    if req.status not in allowed_from:
+        raise HTTPException(status_code=409, detail=f"Cannot {data.action} a request that is {req.status}")
+    if data.action == "approve" and post.status != "open":
+        raise HTTPException(status_code=409, detail="This item is no longer available")
+    if data.action == "return" and post.terms == "giveaway":
+        raise HTTPException(status_code=409, detail="Giveaways are not returned")
+
+    req.status = new_status
+    update_post_status(req, post)
+    db.commit()
+    db.refresh(req)
+    return request_to_dict(req, current_user)

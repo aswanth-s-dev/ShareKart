@@ -53,3 +53,17 @@ class CommunityMember(Base):
     __table_args__ = (
         UniqueConstraint("user_id", "community_id", name="one_membership_per_community"),
     )
+
+class BorrowRequest(Base):
+    __tablename__ = "borrow_requests"
+
+    id = Column(Integer, primary_key=True, index=True)
+    post_id = Column(Integer, ForeignKey("posts.id"), nullable=False, index=True)
+    requester_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    message = Column(Text)
+    status = Column(String(20), nullable=False, default="pending")
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    post = relationship("Post")
+    requester = relationship("User")

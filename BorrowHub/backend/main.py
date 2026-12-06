@@ -567,6 +567,21 @@ def delete_post(post_id: int,
                             detail="This item is reserved or lent out. Finish or cancel that first.")
 
     # Remove things that point at this post, then the post itself
+    # (chat messages first, because they point at requests and offers)
+    request_ids = [row[0] for row in db.query(models.BorrowRequest.id)
+                                       .filter(models.BorrowRequest.post_id == post.id).all()]
+    if request_ids:
+        db.query(models.Message).filter(
+            models.Message.request_id.in_(request_ids)
+        ).delete(synchronize_session=False)
+
+    offer_ids = [row[0] for row in db.query(models.HelpOffer.id)
+                                     .filter(models.HelpOffer.post_id == post.id).all()]
+    if offer_ids:
+        db.query(models.OfferMessage).filter(
+            models.OfferMessage.offer_id.in_(offer_ids)
+        ).delete(synchronize_session=False)
+
     db.query(models.HelpOffer).filter(models.HelpOffer.post_id == post.id).delete()
     db.query(models.BorrowRequest).filter(models.BorrowRequest.post_id == post.id).delete()
     db.delete(post)
@@ -620,6 +635,75 @@ def send_message(request_id: int,
         raise HTTPException(status_code=422, detail="Message cannot be empty")
 
     message = models.Message(request_id=req.id, sender_id=current_user.id, body=body)
+    db.add(message)
+    db.commit()
+    db.refresh(message)
+    return message_to_dict(message, current_user)
+
+
+# ---------------------------------------------------------
+# Chats about help offers (one conversation per offer)
+# ---------------------------------------------------------
+
+def offer_thread_to_dict(o, viewer):
+    i_am_asker = o.post.author_id == viewer.id
+    other = o.helper if i_am_asker else o.post.author
+    return {
+        "id": o.id,
+        "post_id": o.post_id,
+        "post_title": o.post.title,
+        "other_name": other.name,
+        "i_am_asker": i_am_asker,
+        "message": o.message,
+        "created_at": o.created_at,
+    }
+
+
+def get_offer_for_participant(db, offer_id, user):
+    offer = db.get(models.HelpOffer, offer_id)
+    if not offer or user.id not in (offer.helper_id, offer.post.author_id):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return offer
+
+
+@app.get("/me/offers", response_model=list[schemas.OfferThreadOut])
+def my_offers(db: Session = Depends(get_db),
+              current_user: models.User = Depends(get_current_user)):
+    rows = (db.query(models.HelpOffer)
+              .join(models.Post, models.Post.id == models.HelpOffer.post_id)
+              .filter(or_(models.HelpOffer.helper_id == current_user.id,
+                          models.Post.author_id == current_user.id))
+              .order_by(models.HelpOffer.created_at.desc())
+              .limit(100)
+              .all())
+    return [offer_thread_to_dict(o, current_user) for o in rows]
+
+
+@app.get("/offers/{offer_id}/messages", response_model=list[schemas.MessageOut])
+def list_offer_messages(offer_id: int,
+                        db: Session = Depends(get_db),
+                        current_user: models.User = Depends(get_current_user)):
+    offer = get_offer_for_participant(db, offer_id, current_user)
+    rows = (db.query(models.OfferMessage)
+              .filter(models.OfferMessage.offer_id == offer.id)
+              .order_by(models.OfferMessage.created_at, models.OfferMessage.id)
+              .limit(200)
+              .all())
+    return [message_to_dict(m, current_user) for m in rows]
+
+
+@app.post("/offers/{offer_id}/messages", response_model=schemas.MessageOut, status_code=201)
+def send_offer_message(offer_id: int,
+                       data: schemas.MessageCreate,
+                       db: Session = Depends(get_db),
+                       current_user: models.User = Depends(get_current_user)):
+    offer = get_offer_for_participant(db, offer_id, current_user)
+
+    body = data.body.strip()
+    if not body:
+        raise HTTPException(status_code=422, detail="Message cannot be empty")
+
+    message = models.OfferMessage(offer_id=offer.id, sender_id=current_user.id, body=body)
     db.add(message)
     db.commit()
     db.refresh(message)

@@ -112,3 +112,13 @@ class MessageOut(BaseModel):
     sender_name: str
     mine: bool
     created_at: datetime
+
+
+class OfferThreadOut(BaseModel):
+    id: int
+    post_id: int
+    post_title: str
+    other_name: str
+    i_am_asker: bool
+    message: Optional[str]
+    created_at: datetime

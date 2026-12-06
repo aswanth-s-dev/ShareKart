@@ -734,6 +734,7 @@ if (communityApp) {
                     '<span class="avatar">' + escapeHtml(initials(o.helper_name)) + '</span>' +
                     '<div class="grow"><strong>' + escapeHtml(o.helper_name) + '</strong>' +
                         '<p class="note">' + escapeHtml(o.message || "Happy to help!") + '</p></div>' +
+                    '<a class="mini-btn" href="messages.html#o' + o.id + '">Chat</a>' +
                 '</div>'
             );
         }).join("") + '</div>';
@@ -954,7 +955,7 @@ async function requestItem(id) {
         });
 
         // Open the chat for this request (messages.html#12 opens request 12)
-        window.location.href = "messages.html#" + created.id;
+        window.location.href = "messages.html#r" + created.id;
         return;
     } catch (error) {
         notify(error.message, "error");
@@ -967,13 +968,14 @@ async function requestItem(id) {
         const text = window.prompt("Add a short message (optional):", "");
         if (text === null) { return; }
         try {
-            await api("/posts/" + id + "/offers", {
+            const created = await api("/posts/" + id + "/offers", {
                 method: "POST",
                 body: JSON.stringify({ message: text.trim() || null })
             });
-            await loadDetailData();
-            renderDetail();
-            notify("Your offer was sent.", "success");
+
+            // Open the chat with the person who asked (messages.html#o5 opens offer 5)
+            window.location.href = "messages.html#o" + created.id;
+            return;
         } catch (error) {
             notify(error.message, "error");
         }
@@ -1192,7 +1194,9 @@ async function requestItem(id) {
 
 /* =========================
    7. MESSAGES PAGE (messages.html)
-   Real conversations: one per borrow request.
+   Real conversations. Two kinds:
+     "borrow" = a request to borrow / rent / claim an item (has stages and buttons)
+     "offer"  = someone offering to help with a request (chat only)
 ========================= */
 
 const chatApp = document.getElementById("chatApp");
@@ -1206,7 +1210,8 @@ if (chatApp) {
         active: "Handed over",
         returned: "Returned",
         declined: "Declined",
-        cancelled: "Cancelled"
+        cancelled: "Cancelled",
+        offer: "Offer to help"
     };
 
     // Message shown after each action succeeds
@@ -1233,9 +1238,9 @@ if (chatApp) {
     const chatBack = document.getElementById("chatBack");
 
     // What the page remembers while you use it
-    let conversations = [];   // from GET /me/requests
-    let messages = [];        // from GET /requests/{id}/messages (open chat only)
-    let activeId = null;      // which request's chat is open
+    let conversations = [];   // borrow requests + help offers, newest first
+    let messages = [];        // messages of the open chat
+    let activeKey = null;     // "r12" = borrow request 12, "o5" = help offer 5
     let query = "";
 
     /* ----- small helpers ----- */
@@ -1249,8 +1254,15 @@ if (chatApp) {
             .toUpperCase();
     }
 
-    function findConversation(id) {
-        return conversations.find(function (c) { return c.id === id; });
+    function findConversation(key) {
+        return conversations.find(function (c) { return c.key === key; });
+    }
+
+    // Dates from the server may have no time zone; treat them as UTC
+    function toDate(iso) {
+        let text = String(iso);
+        if (!/[zZ]|[+-]\d\d:?\d\d$/.test(text)) { text += "Z"; }
+        return new Date(text);
     }
 
     // A giveaway is never "returned", so its last stage reads "Given"
@@ -1261,12 +1273,21 @@ if (chatApp) {
 
     // "14:05" for today, "5 Dec, 14:05" for older messages
     function formatTime(iso) {
-        let text = String(iso);
-        if (!/[zZ]|[+-]\d\d:?\d\d$/.test(text)) { text += "Z"; }
-        const date = new Date(text);
+        const date = toDate(iso);
         const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
         if (date.toDateString() === new Date().toDateString()) { return time; }
         return date.toLocaleDateString([], { day: "numeric", month: "short" }) + ", " + time;
+    }
+
+    // Where this conversation's messages live on the server
+    function messagesPath(c) {
+        return (c.kind === "offer" ? "/offers/" : "/requests/") + c.id + "/messages";
+    }
+
+    // messages.html#12 and #r12 open borrow request 12; #o5 opens help offer 5
+    function keyFromHash() {
+        const raw = window.location.hash.slice(1);
+        return /^\d+$/.test(raw) ? "r" + raw : raw;
     }
 
     // A coloured message line above the chat (built here, no HTML edits needed)
@@ -1284,34 +1305,47 @@ if (chatApp) {
 
     /* ----- talking to the backend ----- */
 
-    // Every borrow request you are part of, as the owner or as the borrower
+    // Borrow requests and help offers you are part of, newest first
     async function loadConversations() {
-        const data = await api("/me/requests");
-        if (data) {
-            conversations = data.map(function (r) {
-                return {
-                    id: r.id,
-                    name: r.other_name,
-                    about: r.post_title,
-                    status: r.status,
-                    owner: r.i_am_owner,
-                    terms: r.terms,
-                    message: r.message,
-                    createdAt: r.created_at
-                };
-            });
-        }
+
+        const results = await Promise.all([
+            api("/me/requests"),
+            api("/me/offers").catch(function () { return []; })   // older backend: no offers yet
+        ]);
+
+        const borrow = (results[0] || []).map(function (r) {
+            return {
+                key: "r" + r.id, kind: "borrow", id: r.id,
+                name: r.other_name, about: r.post_title,
+                status: r.status, owner: r.i_am_owner, terms: r.terms,
+                message: r.message, createdAt: r.created_at
+            };
+        });
+
+        const offers = (results[1] || []).map(function (o) {
+            return {
+                key: "o" + o.id, kind: "offer", id: o.id,
+                name: o.other_name, about: o.post_title,
+                status: "offer", owner: o.i_am_asker, terms: null,
+                message: o.message, createdAt: o.created_at
+            };
+        });
+
+        conversations = borrow.concat(offers).sort(function (a, b) {
+            return toDate(b.createdAt) - toDate(a.createdAt);
+        });
     }
 
     // The messages of the open chat
     async function loadMessages(forceBottom) {
 
-        const id = activeId;
-        if (id === null) { return; }
+        const key = activeKey;
+        const c = findConversation(key);
+        if (!c) { return; }
 
         try {
-            const data = await api("/requests/" + id + "/messages");
-            if (!data || id !== activeId) { return; }   // you switched chats meanwhile
+            const data = await api(messagesPath(c));
+            if (!data || key !== activeKey) { return; }   // you switched chats meanwhile
 
             const lastId = function (rows) { return rows.length ? rows[rows.length - 1].id : 0; };
             const changed = forceBottom || data.length !== messages.length || lastId(data) !== lastId(messages);
@@ -1326,6 +1360,12 @@ if (chatApp) {
 
     /* ----- drawing the page ----- */
 
+    function previewText(c) {
+        if (c.message) { return c.message; }
+        if (c.kind === "offer") { return c.owner ? "Offered to help" : "You offered to help"; }
+        return c.owner ? "Wants to borrow this" : "You asked for this";
+    }
+
     function renderConversations() {
 
         const q = query.trim().toLowerCase();
@@ -1338,22 +1378,20 @@ if (chatApp) {
 
         list.innerHTML = items.map(function (c) {
             return (
-                '<button type="button" class="conv' + (c.id === activeId ? ' active' : '') + '" data-id="' + c.id + '">' +
+                '<button type="button" class="conv' + (c.key === activeKey ? ' active' : '') + '" data-key="' + escapeHtml(c.key) + '">' +
                     '<span class="avatar">' + escapeHtml(initials(c.name)) + '</span>' +
                     '<span class="conv-main">' +
                         '<span class="conv-top"><strong>' + escapeHtml(c.name) + '</strong>' +
                             '<span>' + escapeHtml(statusLabel(c)) + '</span></span>' +
                         '<span class="conv-about">' + escapeHtml(c.about) + '</span>' +
-                        '<span class="conv-last" style="display:block">' +
-                            escapeHtml(c.message || (c.owner ? "Wants to borrow this" : "You asked for this")) +
-                        '</span>' +
+                        '<span class="conv-last" style="display:block">' + escapeHtml(previewText(c)) + '</span>' +
                     '</span>' +
                 '</button>'
             );
         }).join("");
 
         noConversations.textContent = q === ""
-            ? "No conversations yet. When you request an item, or someone requests yours, it appears here."
+            ? "No conversations yet. When you request an item, offer help, or someone does the same with yours, it appears here."
             : "No conversations match your search.";
         noConversations.hidden = items.length !== 0;
     }
@@ -1368,17 +1406,20 @@ if (chatApp) {
 
         let actions = "";
 
-        if (c.owner && c.status === "pending") {
-            actions = actionButton("approve", "Approve", true) + actionButton("decline", "Decline", false);
-        }
-        if (c.owner && c.status === "approved") {
-            actions = actionButton("handover", c.terms === "giveaway" ? "Mark as given" : "Mark as handed over", true);
-        }
-        if (c.owner && c.status === "active" && c.terms !== "giveaway") {
-            actions = actionButton("return", "Mark as returned", true);
-        }
-        if (!c.owner && (c.status === "pending" || c.status === "approved")) {
-            actions = actionButton("cancel", "Cancel request", false);
+        // Help offers are chat only, so they have no buttons
+        if (c.kind === "borrow") {
+            if (c.owner && c.status === "pending") {
+                actions = actionButton("approve", "Approve", true) + actionButton("decline", "Decline", false);
+            }
+            if (c.owner && c.status === "approved") {
+                actions = actionButton("handover", c.terms === "giveaway" ? "Mark as given" : "Mark as handed over", true);
+            }
+            if (c.owner && c.status === "active" && c.terms !== "giveaway") {
+                actions = actionButton("return", "Mark as returned", true);
+            }
+            if (!c.owner && (c.status === "pending" || c.status === "approved")) {
+                actions = actionButton("cancel", "Cancel request", false);
+            }
         }
 
         threadContext.innerHTML =
@@ -1399,16 +1440,22 @@ if (chatApp) {
 
     function renderMessages(forceBottom) {
 
-        const c = findConversation(activeId);
+        const c = findConversation(activeKey);
         if (!c) { return; }
 
         // Only jump to the newest message if you were already at the bottom
         const nearBottom =
             threadMessages.scrollHeight - threadMessages.scrollTop - threadMessages.clientHeight < 80;
 
-        // The borrower's first message (sent with the request) opens the chat
+        // The first message (sent with the request or offer) opens the chat.
+        // It is "mine" when I am the one who sent it: the borrower, or the helper.
         const first = c.message
-            ? bubble({ mine: !c.owner, label: "Request", body: c.message, created_at: c.createdAt })
+            ? bubble({
+                mine: !c.owner,
+                label: c.kind === "offer" ? "Offer" : "Request",
+                body: c.message,
+                created_at: c.createdAt
+            })
             : "";
 
         const html = first + messages.map(bubble).join("");
@@ -1420,12 +1467,12 @@ if (chatApp) {
         }
     }
 
-    async function openConversation(id, showOnMobile) {
+    async function openConversation(key, showOnMobile) {
 
-        const c = findConversation(id);
+        const c = findConversation(key);
         if (!c) { return; }
 
-        activeId = id;
+        activeKey = key;
         messages = [];
 
         if (showOnMobile) { document.body.classList.add("thread-open"); }
@@ -1449,30 +1496,31 @@ if (chatApp) {
 
     list.addEventListener("click", function (event) {
         const row = event.target.closest(".conv");
-        if (row) { openConversation(Number(row.dataset.id), true); }
+        if (row) { openConversation(row.dataset.key, true); }
     });
 
     chatBack.addEventListener("click", function () {
         document.body.classList.remove("thread-open");
     });
 
-    // Approve / decline / hand over / return / cancel
+    // Approve / decline / hand over / return / cancel (borrow requests only)
     threadContext.addEventListener("click", async function (event) {
 
         const button = event.target.closest("button[data-act]");
-        if (!button || activeId === null) { return; }
+        const c = findConversation(activeKey);
+        if (!button || !c || c.kind !== "borrow") { return; }
 
         const action = button.dataset.act;
         button.disabled = true;
 
         try {
-            await api("/requests/" + activeId, {
+            await api("/requests/" + c.id, {
                 method: "PATCH",
                 body: JSON.stringify({ action: action })
             });
             await loadConversations();
             renderConversations();
-            renderContext(findConversation(activeId));
+            renderContext(findConversation(activeKey));
             notify(doneText[action], "success");
         } catch (error) {
             notify(error.message, "error");
@@ -1486,19 +1534,20 @@ if (chatApp) {
         event.preventDefault();
 
         const text = chatInput.value.trim();
-        if (!text || activeId === null) { return; }
+        const c = findConversation(activeKey);
+        if (!text || !c) { return; }
 
-        const id = activeId;
+        const key = activeKey;
         const sendButton = chatForm.querySelector("button[type=submit]");
         sendButton.disabled = true;
 
         try {
-            const sent = await api("/requests/" + id + "/messages", {
+            const sent = await api(messagesPath(c), {
                 method: "POST",
                 body: JSON.stringify({ body: text })
             });
 
-            if (sent && id === activeId) {
+            if (sent && key === activeKey) {
                 messages.push(sent);
                 chatInput.value = "";
                 renderMessages(true);
@@ -1516,7 +1565,7 @@ if (chatApp) {
         renderConversations();
     });
 
-    // Every 4 seconds: look for new messages and changed statuses
+    // Every 4 seconds: look for new messages, new conversations and changed statuses
     setInterval(async function () {
 
         if (document.hidden) { return; }
@@ -1527,7 +1576,7 @@ if (chatApp) {
 
             if (JSON.stringify(conversations) !== before) {
                 renderConversations();
-                const open = findConversation(activeId);
+                const open = findConversation(activeKey);
                 if (open) { renderContext(open); }
             }
         } catch (error) {
@@ -1555,13 +1604,13 @@ if (chatApp) {
 
         renderConversations();
 
-        // messages.html#12 opens request 12; on a big screen the newest chat opens by itself
-        const wanted = Number(window.location.hash.slice(1));
+        // messages.html#r12 / #o5 opens that chat; on a big screen the newest chat opens by itself
+        const wanted = keyFromHash();
 
         if (wanted && findConversation(wanted)) {
             openConversation(wanted, true);
         } else if (conversations.length && window.matchMedia("(min-width: 901px)").matches) {
-            openConversation(conversations[0].id, false);
+            openConversation(conversations[0].key, false);
         }
     }
 

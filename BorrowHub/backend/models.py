@@ -96,3 +96,16 @@ class Message(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     sender = relationship("User")
+
+
+class OfferMessage(Base):
+    """A chat message between the person who asked and a helper (one chat per help offer)."""
+    __tablename__ = "offer_messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    offer_id = Column(Integer, ForeignKey("help_offers.id"), nullable=False, index=True)
+    sender_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    body = Column(Text, nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    sender = relationship("User")

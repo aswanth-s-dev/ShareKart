@@ -767,3 +767,14 @@ button.post-button {
     font-size: 12px;
     opacity: 0.85;
 }
+
+
+/* ---------- Messages: help offers ---------- */
+
+.status-offer { background: #f3e8ff; color: #6b21a8; }
+
+a.mini-btn {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+}

@@ -572,3 +572,55 @@ def delete_post(post_id: int,
     db.delete(post)
     db.commit()
     return Response(status_code=204)
+
+
+# ---------------------------------------------------------
+# Messages (one conversation per borrow request)
+# ---------------------------------------------------------
+
+def get_request_for_participant(db, request_id, user):
+    req = db.get(models.BorrowRequest, request_id)
+    if not req or user.id not in (req.requester_id, req.post.author_id):
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    return req
+
+
+def message_to_dict(m, viewer):
+    return {
+        "id": m.id,
+        "body": m.body,
+        "sender_name": m.sender.name,
+        "mine": m.sender_id == viewer.id,
+        "created_at": m.created_at,
+    }
+
+
+@app.get("/requests/{request_id}/messages", response_model=list[schemas.MessageOut])
+def list_messages(request_id: int,
+                  db: Session = Depends(get_db),
+                  current_user: models.User = Depends(get_current_user)):
+    req = get_request_for_participant(db, request_id, current_user)
+    rows = (db.query(models.Message)
+              .filter(models.Message.request_id == req.id)
+              .order_by(models.Message.created_at, models.Message.id)
+              .limit(200)
+              .all())
+    return [message_to_dict(m, current_user) for m in rows]
+
+
+@app.post("/requests/{request_id}/messages", response_model=schemas.MessageOut, status_code=201)
+def send_message(request_id: int,
+                 data: schemas.MessageCreate,
+                 db: Session = Depends(get_db),
+                 current_user: models.User = Depends(get_current_user)):
+    req = get_request_for_participant(db, request_id, current_user)
+
+    body = data.body.strip()
+    if not body:
+        raise HTTPException(status_code=422, detail="Message cannot be empty")
+
+    message = models.Message(request_id=req.id, sender_id=current_user.id, body=body)
+    db.add(message)
+    db.commit()
+    db.refresh(message)
+    return message_to_dict(message, current_user)

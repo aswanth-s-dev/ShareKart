@@ -102,3 +102,13 @@ class HelpOfferOut(BaseModel):
     helper_name: str
     message: Optional[str]
     created_at: datetime
+
+class MessageCreate(BaseModel):
+    body: str = Field(min_length=1, max_length=1000)
+
+class MessageOut(BaseModel):
+    id: int
+    body: str
+    sender_name: str
+    mine: bool
+    created_at: datetime

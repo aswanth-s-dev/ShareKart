@@ -943,23 +943,24 @@ if (communityApp) {
         }
     }
 
-    // Ask for an item (lend / rent / giveaway) -> POST /posts/{id}/requests
-    async function requestItem(id) {
-        const text = window.prompt("Add a short message for the owner (optional):", "");
-        if (text === null) { return; }
-        try {
-            await api("/posts/" + id + "/requests", {
-                method: "POST",
-                body: JSON.stringify({ message: text.trim() || null })
-            });
-            await loadDetailData();
-            renderDetail();
-            notify("Request sent. The owner will review it.", "success");
-        } catch (error) {
-            notify(error.message, "error");
-        }
-        window.scrollTo({ top: 0, behavior: "smooth" });
+   // Ask for an item (lend / rent / giveaway) -> POST /posts/{id}/requests
+async function requestItem(id) {
+    const text = window.prompt("Add a short message for the owner (optional):", "");
+    if (text === null) { return; }
+    try {
+        const created = await api("/posts/" + id + "/requests", {
+            method: "POST",
+            body: JSON.stringify({ message: text.trim() || null })
+        });
+
+        // Open the chat for this request (messages.html#12 opens request 12)
+        window.location.href = "messages.html#" + created.id;
+        return;
+    } catch (error) {
+        notify(error.message, "error");
     }
+    window.scrollTo({ top: 0, behavior: "smooth" });
+}
 
     // Offer help on someone's request -> POST /posts/{id}/offers
     async function offerHelp(id) {

@@ -756,3 +756,14 @@ button.post-button {
         white-space: nowrap;
     }
 }
+
+
+/* ---------- Messages: extra request stages ---------- */
+
+.status-active    { background: #dbeafe; color: #1e40af; }
+.status-cancelled { background: #e2e8f0; color: #334155; }
+
+.msg strong {
+    font-size: 12px;
+    opacity: 0.85;
+}

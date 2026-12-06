@@ -1191,42 +1191,30 @@ if (communityApp) {
 
 /* =========================
    7. MESSAGES PAGE (messages.html)
+   Real conversations: one per borrow request.
 ========================= */
 
 const chatApp = document.getElementById("chatApp");
 
 if (chatApp) {
 
-    // SAMPLE DATA. Later this comes from FastAPI (messages + borrow requests).
-    // owner: true = I own the item, so I can approve or decline the request.
-    const conversations = [
-        { id: 1, name: "Alex R.", about: "Canon DSLR camera", status: "pending", owner: true, unread: 2,
-          messages: [
-              { from: "them", text: "Hi! Is the camera still available this Saturday?", time: "10:42" },
-              { from: "them", text: "I can return it by Sunday evening.", time: "10:43" }
-          ] },
-        { id: 2, name: "Meera P.", about: "First-year engineering textbooks", status: "approved", owner: false, unread: 0,
-          messages: [
-              { from: "me", text: "Hi, can I claim the textbooks?", time: "Yesterday" },
-              { from: "them", text: "Yes! You can pick them up from the library at 4 pm.", time: "Yesterday" }
-          ] },
-        { id: 3, name: "David M.", about: "Power drill and tool set", status: "returned", owner: false, unread: 0,
-          messages: [
-              { from: "me", text: "Returned the drill. Thanks a lot!", time: "Mon" },
-              { from: "them", text: "Great, glad it helped.", time: "Mon" }
-          ] },
-        { id: 4, name: "Nisha T.", about: "City bicycle with lock", status: "pending", owner: false, unread: 1,
-          messages: [
-              { from: "me", text: "Hello! Could I rent the bicycle this weekend?", time: "09:15" },
-              { from: "them", text: "Sure, let me check and get back to you.", time: "09:30" }
-          ] }
-    ];
-
+    // How each stage of a request is shown to the user
     const statusText = {
         pending: "Pending approval",
         approved: "Approved",
+        active: "Handed over",
         returned: "Returned",
-        declined: "Declined"
+        declined: "Declined",
+        cancelled: "Cancelled"
+    };
+
+    // Message shown after each action succeeds
+    const doneText = {
+        approve: "Request approved.",
+        decline: "Request declined.",
+        handover: "Marked as handed over.",
+        return: "Marked as returned.",
+        cancel: "Request cancelled."
     };
 
     const list = document.getElementById("conversations");
@@ -1243,8 +1231,13 @@ if (chatApp) {
     const chatInput = document.getElementById("chatInput");
     const chatBack = document.getElementById("chatBack");
 
-    let activeId = null;
+    // What the page remembers while you use it
+    let conversations = [];   // from GET /me/requests
+    let messages = [];        // from GET /requests/{id}/messages (open chat only)
+    let activeId = null;      // which request's chat is open
     let query = "";
+
+    /* ----- small helpers ----- */
 
     function initials(name) {
         return name
@@ -1259,6 +1252,79 @@ if (chatApp) {
         return conversations.find(function (c) { return c.id === id; });
     }
 
+    // A giveaway is never "returned", so its last stage reads "Given"
+    function statusLabel(c) {
+        if (c.status === "active" && c.terms === "giveaway") { return "Given"; }
+        return statusText[c.status] || c.status;
+    }
+
+    // "14:05" for today, "5 Dec, 14:05" for older messages
+    function formatTime(iso) {
+        let text = String(iso);
+        if (!/[zZ]|[+-]\d\d:?\d\d$/.test(text)) { text += "Z"; }
+        const date = new Date(text);
+        const time = date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+        if (date.toDateString() === new Date().toDateString()) { return time; }
+        return date.toLocaleDateString([], { day: "numeric", month: "short" }) + ", " + time;
+    }
+
+    // A coloured message line above the chat (built here, no HTML edits needed)
+    threadContext.insertAdjacentHTML(
+        "beforebegin",
+        '<p id="chatNotice" class="community-notice" role="status" hidden></p>'
+    );
+    const chatNotice = document.getElementById("chatNotice");
+
+    function notify(text, type) {
+        chatNotice.textContent = text || "";
+        chatNotice.className = "community-notice " + (type || "");
+        chatNotice.hidden = !text;
+    }
+
+    /* ----- talking to the backend ----- */
+
+    // Every borrow request you are part of, as the owner or as the borrower
+    async function loadConversations() {
+        const data = await api("/me/requests");
+        if (data) {
+            conversations = data.map(function (r) {
+                return {
+                    id: r.id,
+                    name: r.other_name,
+                    about: r.post_title,
+                    status: r.status,
+                    owner: r.i_am_owner,
+                    terms: r.terms,
+                    message: r.message,
+                    createdAt: r.created_at
+                };
+            });
+        }
+    }
+
+    // The messages of the open chat
+    async function loadMessages(forceBottom) {
+
+        const id = activeId;
+        if (id === null) { return; }
+
+        try {
+            const data = await api("/requests/" + id + "/messages");
+            if (!data || id !== activeId) { return; }   // you switched chats meanwhile
+
+            const lastId = function (rows) { return rows.length ? rows[rows.length - 1].id : 0; };
+            const changed = forceBottom || data.length !== messages.length || lastId(data) !== lastId(messages);
+
+            messages = data;
+            if (changed) { renderMessages(forceBottom); }
+            notify("");
+        } catch (error) {
+            notify(error.message, "error");
+        }
+    }
+
+    /* ----- drawing the page ----- */
+
     function renderConversations() {
 
         const q = query.trim().toLowerCase();
@@ -1270,30 +1336,98 @@ if (chatApp) {
         });
 
         list.innerHTML = items.map(function (c) {
-
-            const last = c.messages[c.messages.length - 1];
-
             return (
                 '<button type="button" class="conv' + (c.id === activeId ? ' active' : '') + '" data-id="' + c.id + '">' +
                     '<span class="avatar">' + escapeHtml(initials(c.name)) + '</span>' +
                     '<span class="conv-main">' +
                         '<span class="conv-top"><strong>' + escapeHtml(c.name) + '</strong>' +
-                            '<span>' + escapeHtml(last.time) + '</span></span>' +
+                            '<span>' + escapeHtml(statusLabel(c)) + '</span></span>' +
                         '<span class="conv-about">' + escapeHtml(c.about) + '</span>' +
                         '<span class="conv-last" style="display:block">' +
-                            (last.from === "me" ? 'You: ' : '') + escapeHtml(last.text) + '</span>' +
+                            escapeHtml(c.message || (c.owner ? "Wants to borrow this" : "You asked for this")) +
+                        '</span>' +
                     '</span>' +
-                    (c.unread > 0 ? '<span class="unread">' + c.unread + '</span>' : '') +
                 '</button>'
             );
         }).join("");
 
+        noConversations.textContent = q === ""
+            ? "No conversations yet. When you request an item, or someone requests yours, it appears here."
+            : "No conversations match your search.";
         noConversations.hidden = items.length !== 0;
     }
 
-    function renderThread() {
+    function actionButton(action, label, primary) {
+        return '<button type="button" class="mini-btn' + (primary ? ' primary' : '') +
+               '" data-act="' + action + '">' + label + '</button>';
+    }
+
+    // The status badge plus the buttons that this person may press right now
+    function renderContext(c) {
+
+        let actions = "";
+
+        if (c.owner && c.status === "pending") {
+            actions = actionButton("approve", "Approve", true) + actionButton("decline", "Decline", false);
+        }
+        if (c.owner && c.status === "approved") {
+            actions = actionButton("handover", c.terms === "giveaway" ? "Mark as given" : "Mark as handed over", true);
+        }
+        if (c.owner && c.status === "active" && c.terms !== "giveaway") {
+            actions = actionButton("return", "Mark as returned", true);
+        }
+        if (!c.owner && (c.status === "pending" || c.status === "approved")) {
+            actions = actionButton("cancel", "Cancel request", false);
+        }
+
+        threadContext.innerHTML =
+            '<strong>' + escapeHtml(c.about) + '</strong>' +
+            '<span class="status status-' + escapeHtml(c.status) + '">' + escapeHtml(statusLabel(c)) + '</span>' +
+            (actions ? '<span class="spacer"></span>' + actions : '');
+    }
+
+    function bubble(m) {
+        return (
+            '<div class="msg ' + (m.mine ? 'me' : 'them') + '">' +
+                (m.label ? '<strong>' + escapeHtml(m.label) + '</strong><br>' : '') +
+                escapeHtml(m.body) +
+                '<small>' + escapeHtml(formatTime(m.created_at)) + '</small>' +
+            '</div>'
+        );
+    }
+
+    function renderMessages(forceBottom) {
 
         const c = findConversation(activeId);
+        if (!c) { return; }
+
+        // Only jump to the newest message if you were already at the bottom
+        const nearBottom =
+            threadMessages.scrollHeight - threadMessages.scrollTop - threadMessages.clientHeight < 80;
+
+        // The borrower's first message (sent with the request) opens the chat
+        const first = c.message
+            ? bubble({ mine: !c.owner, label: "Request", body: c.message, created_at: c.createdAt })
+            : "";
+
+        const html = first + messages.map(bubble).join("");
+
+        threadMessages.innerHTML = html || '<p class="note">No messages yet. Say hello!</p>';
+
+        if (forceBottom || nearBottom) {
+            threadMessages.scrollTop = threadMessages.scrollHeight;
+        }
+    }
+
+    async function openConversation(id, showOnMobile) {
+
+        const c = findConversation(id);
+        if (!c) { return; }
+
+        activeId = id;
+        messages = [];
+
+        if (showOnMobile) { document.body.classList.add("thread-open"); }
 
         threadEmpty.hidden = true;
         threadBody.hidden = false;
@@ -1302,83 +1436,78 @@ if (chatApp) {
         threadName.textContent = c.name;
         threadAbout.textContent = c.about;
 
-        let actions = "";
-
-        if (c.owner && c.status === "pending") {
-            actions =
-                '<span class="spacer"></span>' +
-                '<button type="button" class="mini-btn primary" data-act="approve">Approve</button>' +
-                '<button type="button" class="mini-btn" data-act="decline">Decline</button>';
-        }
-
-        if (c.owner && c.status === "approved") {
-            actions =
-                '<span class="spacer"></span>' +
-                '<button type="button" class="mini-btn" data-act="returned">Mark as returned</button>';
-        }
-
-        threadContext.innerHTML =
-            '<strong>' + escapeHtml(c.about) + '</strong>' +
-            '<span class="status status-' + c.status + '">' + statusText[c.status] + '</span>' +
-            actions;
-
-        threadMessages.innerHTML = c.messages.map(function (m) {
-            return (
-                '<div class="msg ' + (m.from === "me" ? 'me' : 'them') + '">' +
-                    escapeHtml(m.text) +
-                    '<small>' + escapeHtml(m.time) + '</small>' +
-                '</div>'
-            );
-        }).join("");
-
-        threadMessages.scrollTop = threadMessages.scrollHeight;
-
-        renderIcons();
-    }
-
-    function openConversation(id) {
-        activeId = id;
-        findConversation(id).unread = 0;
-        document.body.classList.add("thread-open");
+        notify("");
+        renderContext(c);
+        threadMessages.innerHTML = '<p class="note">Loading...</p>';
         renderConversations();
-        renderThread();
+
+        await loadMessages(true);
     }
+
+    /* ----- events ----- */
 
     list.addEventListener("click", function (event) {
         const row = event.target.closest(".conv");
-        if (row) { openConversation(Number(row.dataset.id)); }
+        if (row) { openConversation(Number(row.dataset.id), true); }
     });
 
     chatBack.addEventListener("click", function () {
         document.body.classList.remove("thread-open");
     });
 
-    threadContext.addEventListener("click", function (event) {
+    // Approve / decline / hand over / return / cancel
+    threadContext.addEventListener("click", async function (event) {
 
         const button = event.target.closest("button[data-act]");
-        if (!button) { return; }
+        if (!button || activeId === null) { return; }
 
-        const c = findConversation(activeId);
+        const action = button.dataset.act;
+        button.disabled = true;
 
-        if (button.dataset.act === "approve") { c.status = "approved"; }
-        if (button.dataset.act === "decline") { c.status = "declined"; }
-        if (button.dataset.act === "returned") { c.status = "returned"; }
-
-        renderThread();
+        try {
+            await api("/requests/" + activeId, {
+                method: "PATCH",
+                body: JSON.stringify({ action: action })
+            });
+            await loadConversations();
+            renderConversations();
+            renderContext(findConversation(activeId));
+            notify(doneText[action], "success");
+        } catch (error) {
+            notify(error.message, "error");
+            button.disabled = false;
+        }
     });
 
-    chatForm.addEventListener("submit", function (event) {
+    // Send a message
+    chatForm.addEventListener("submit", async function (event) {
 
         event.preventDefault();
 
         const text = chatInput.value.trim();
         if (!text || activeId === null) { return; }
 
-        findConversation(activeId).messages.push({ from: "me", text: text, time: "Now" });
+        const id = activeId;
+        const sendButton = chatForm.querySelector("button[type=submit]");
+        sendButton.disabled = true;
 
-        chatInput.value = "";
-        renderConversations();
-        renderThread();
+        try {
+            const sent = await api("/requests/" + id + "/messages", {
+                method: "POST",
+                body: JSON.stringify({ body: text })
+            });
+
+            if (sent && id === activeId) {
+                messages.push(sent);
+                chatInput.value = "";
+                renderMessages(true);
+                notify("");
+            }
+        } catch (error) {
+            notify(error.message, "error");
+        } finally {
+            sendButton.disabled = false;
+        }
     });
 
     searchInput.addEventListener("input", function () {
@@ -1386,11 +1515,54 @@ if (chatApp) {
         renderConversations();
     });
 
-    renderConversations();
+    // Every 4 seconds: look for new messages and changed statuses
+    setInterval(async function () {
 
-    // On a big screen, open the first chat straight away
-    if (window.matchMedia("(min-width: 901px)").matches) {
-        openConversation(conversations[0].id);
-        document.body.classList.remove("thread-open");
+        if (document.hidden) { return; }
+
+        try {
+            const before = JSON.stringify(conversations);
+            await loadConversations();
+
+            if (JSON.stringify(conversations) !== before) {
+                renderConversations();
+                const open = findConversation(activeId);
+                if (open) { renderContext(open); }
+            }
+        } catch (error) {
+            // a short network problem: try again at the next tick
+        }
+
+        await loadMessages(false);
+
+    }, 4000);
+
+    /* ----- start ----- */
+
+    async function start() {
+
+        list.innerHTML = '<p class="note" style="padding:16px">Loading conversations...</p>';
+
+        try {
+            await loadConversations();
+        } catch (error) {
+            list.innerHTML = "";
+            noConversations.textContent = error.message;
+            noConversations.hidden = false;
+            return;
+        }
+
+        renderConversations();
+
+        // messages.html#12 opens request 12; on a big screen the newest chat opens by itself
+        const wanted = Number(window.location.hash.slice(1));
+
+        if (wanted && findConversation(wanted)) {
+            openConversation(wanted, true);
+        } else if (conversations.length && window.matchMedia("(min-width: 901px)").matches) {
+            openConversation(conversations[0].id, false);
+        }
     }
+
+    start();
 }

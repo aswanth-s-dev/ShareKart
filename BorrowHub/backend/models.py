@@ -109,3 +109,12 @@ class OfferMessage(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     sender = relationship("User")
+
+class UserProfile(Base):
+    __tablename__ = "user_profiles"
+
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    bio = Column(Text)
+    location = Column(String(100))
+    avatar = Column(Text)   # used later for the profile picture
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

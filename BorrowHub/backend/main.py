@@ -708,3 +708,109 @@ def send_offer_message(offer_id: int,
     db.commit()
     db.refresh(message)
     return message_to_dict(message, current_user)
+
+
+# ---------------------------------------------------------
+# Profiles and community members
+# ---------------------------------------------------------
+
+def profile_to_dict(user, viewer, db):
+    profile = db.get(models.UserProfile, user.id)
+
+    posts_count = db.query(models.Post).filter(
+        models.Post.author_id == user.id,
+        models.Post.community_id.is_(None),
+        models.Post.status == "open",
+    ).count()
+
+    lent_count = (db.query(models.BorrowRequest)
+                    .join(models.Post, models.Post.id == models.BorrowRequest.post_id)
+                    .filter(models.Post.author_id == user.id,
+                            models.BorrowRequest.status.in_(["active", "returned"]))
+                    .count())
+
+    borrowed_count = db.query(models.BorrowRequest).filter(
+        models.BorrowRequest.requester_id == user.id,
+        models.BorrowRequest.status.in_(["active", "returned"]),
+    ).count()
+
+    is_me = user.id == viewer.id
+    return {
+        "id": user.id,
+        "name": user.name,
+        "bio": profile.bio if profile else None,
+        "location": profile.location if profile else None,
+        "member_since": user.created_at,
+        "is_me": is_me,
+        "email": user.email if is_me else None,
+        "posts_count": posts_count,
+        "lent_count": lent_count,
+        "borrowed_count": borrowed_count,
+    }
+
+
+@app.get("/users/{user_id}", response_model=schemas.ProfileOut)
+def get_profile(user_id: int,
+                db: Session = Depends(get_db),
+                current_user: models.User = Depends(get_current_user)):
+    user = db.get(models.User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return profile_to_dict(user, current_user, db)
+
+
+@app.patch("/me/profile", response_model=schemas.ProfileOut)
+def update_profile(data: schemas.ProfileUpdate,
+                   db: Session = Depends(get_db),
+                   current_user: models.User = Depends(get_current_user)):
+    name = data.name.strip()
+    if not name:
+        raise HTTPException(status_code=422, detail="Name cannot be empty")
+
+    current_user.name = name
+
+    profile = db.get(models.UserProfile, current_user.id)
+    if not profile:
+        profile = models.UserProfile(user_id=current_user.id)
+        db.add(profile)
+
+    profile.bio = (data.bio or "").strip() or None
+    profile.location = (data.location or "").strip() or None
+
+    db.commit()
+    db.refresh(current_user)
+    return profile_to_dict(current_user, current_user, db)
+
+
+@app.get("/users/{user_id}/posts", response_model=list[schemas.PostOut])
+def user_posts(user_id: int,
+               db: Session = Depends(get_db),
+               current_user: models.User = Depends(get_current_user)):
+    posts = (db.query(models.Post)
+               .filter(models.Post.author_id == user_id,
+                       models.Post.community_id.is_(None),
+                       models.Post.status == "open")
+               .order_by(models.Post.created_at.desc())
+               .limit(50)
+               .all())
+    return [post_to_dict(p, current_user, db) for p in posts]
+
+
+@app.get("/communities/{community_id}/members", response_model=list[schemas.MemberOut])
+def list_members(community_id: int,
+                 db: Session = Depends(get_db),
+                 current_user: models.User = Depends(get_current_user)):
+    require_active_member(db, current_user, community_id)
+    rows = (db.query(models.CommunityMember, models.User)
+              .join(models.User, models.User.id == models.CommunityMember.user_id)
+              .filter(models.CommunityMember.community_id == community_id,
+                      models.CommunityMember.status == "active")
+              .order_by(models.CommunityMember.role, models.User.name)
+              .all())
+    return [{
+        "user_id": u.id,
+        "name": u.name,
+        "role": m.role,
+        "joined_at": m.joined_at,
+        "is_me": u.id == current_user.id,
+    } for m, u in rows]

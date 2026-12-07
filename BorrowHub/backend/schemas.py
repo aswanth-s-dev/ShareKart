@@ -122,3 +122,28 @@ class OfferThreadOut(BaseModel):
     i_am_asker: bool
     message: Optional[str]
     created_at: datetime
+
+
+class ProfileUpdate(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    bio: Optional[str] = Field(default=None, max_length=300)
+    location: Optional[str] = Field(default=None, max_length=100)
+
+class ProfileOut(BaseModel):
+    id: int
+    name: str
+    bio: Optional[str]
+    location: Optional[str]
+    member_since: datetime
+    is_me: bool
+    email: Optional[str] = None      # only filled in on your own profile
+    posts_count: int
+    lent_count: int
+    borrowed_count: int
+
+class MemberOut(BaseModel):
+    user_id: int
+    name: str
+    role: str
+    joined_at: datetime
+    is_me: bool

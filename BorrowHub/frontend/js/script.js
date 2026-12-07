@@ -304,47 +304,19 @@ if (registerForm) {
 
 /* =========================
    5. HOME FEED (index.html)
-   Home shows PUBLIC OFFERS only (lend, rent, giveaway).
-   Requests live inside communities.
+   Public offers (lend, rent, giveaway) from the backend: GET /posts.
+   Anyone logged in can post one: POST /posts.
+   Requests stay inside communities.
 ========================= */
 
 const feed = document.getElementById("feed");
 
 if (feed) {
 
-    // SAMPLE DATA. Later, replace this list with data fetched from
-    // your FastAPI backend, e.g. fetch("/api/posts?public=true")
-    const posts = [
-        { type: "lend", icon: "camera", title: "Canon DSLR camera with 2 lenses",
-          desc: "Great for events and projects. Available on weekdays.",
-          user: "Sarah J.", time: "2h ago", where: "XYZ College" },
-        { type: "rent", icon: "bike", title: "City bicycle with lock",
-          desc: "Good condition, helmet included. Pick-up near the main gate.",
-          user: "Nisha T.", time: "3h ago", where: "Public", price: "\u20B950/day" },
-        { type: "giveaway", icon: "book-open", title: "First-year engineering textbooks",
-          desc: "Four textbooks in good condition. First come, first served.",
-          user: "Meera P.", time: "5h ago", where: "XYZ College" },
-        { type: "lend", icon: "ruler", title: "Drafter and set squares",
-          desc: "Full drawing set, handy for the engineering graphics course.",
-          user: "Rahul K.", time: "6h ago", where: "XYZ College" },
-        { type: "rent", icon: "presentation", title: "Portable projector",
-          desc: "HDMI cable included. Ideal for movie nights and presentations.",
-          user: "Alex R.", time: "Yesterday", where: "Public", price: "\u20B9150/day" },
-        { type: "lend", icon: "hammer", title: "Power drill and tool set",
-          desc: "Complete set with bits. Please return within a week.",
-          user: "David M.", time: "Yesterday", where: "Public" },
-        { type: "giveaway", icon: "lamp", title: "Study lamp and desk organiser",
-          desc: "Moving out and no longer need these. Pick-up from Block B.",
-          user: "Arun S.", time: "2 days ago", where: "Block B hostel" },
-        { type: "rent", icon: "calculator", title: "Scientific calculator",
-          desc: "Allowed in most exams. Rent for the exam week.",
-          user: "Priya N.", time: "2 days ago", where: "XYZ College", price: "\u20B910/day" }
-    ];
-
     const typeInfo = {
-        lend:     { label: "Lend",     action: "Request to borrow" },
-        rent:     { label: "Rent",     action: "Request to rent"   },
-        giveaway: { label: "Giveaway", action: "Claim"             }
+        lend:     { label: "Lend",     action: "Request to borrow", icon: "repeat" },
+        rent:     { label: "Rent",     action: "Request to rent",   icon: "tag"    },
+        giveaway: { label: "Giveaway", action: "Claim",             icon: "gift"   }
     };
 
     const searchInput = document.getElementById("searchInput");
@@ -352,8 +324,12 @@ if (feed) {
     const emptyState = document.getElementById("emptyState");
     const filterButtons = document.querySelectorAll(".filter");
 
-    let activeType = "all";
+    let posts = [];            // from GET /posts
+    let activeType = "all";    // All / lend / rent / giveaway
     let searchText = "";
+    let searchTimer = null;
+
+    /* ----- small helpers ----- */
 
     function getInitials(name) {
         return name
@@ -364,32 +340,207 @@ if (feed) {
             .toUpperCase();
     }
 
+    // "2h ago", "Yesterday" ...
+    function timeAgo(iso) {
+        let text = String(iso);
+        if (!/[zZ]|[+-]\d\d:?\d\d$/.test(text)) { text += "Z"; }
+        const seconds = Math.max(0, (Date.now() - new Date(text).getTime()) / 1000);
+        if (seconds < 60) { return "just now"; }
+        const minutes = Math.floor(seconds / 60);
+        if (minutes < 60) { return minutes + "m ago"; }
+        const hours = Math.floor(minutes / 60);
+        if (hours < 24) { return hours + "h ago"; }
+        const days = Math.floor(hours / 24);
+        return days === 1 ? "Yesterday" : days + " days ago";
+    }
+
+    /* ----- the "new post" form and the message line (built here, no HTML edits needed) ----- */
+
+    feed.insertAdjacentHTML(
+        "beforebegin",
+        '<p id="homeNotice" class="community-notice" role="status" hidden></p>' +
+        '<form class="inline-form" id="homePostForm" hidden novalidate>' +
+            '<h2>Share something with everyone</h2>' +
+            '<p class="note">Public posts can be seen by every BorrowHub member.</p>' +
+            '<label for="homeTitle">What is it?</label>' +
+            '<input id="homeTitle" type="text" maxlength="150" placeholder="e.g. Canon DSLR camera">' +
+            '<label for="homeDescription">Details</label>' +
+            '<textarea id="homeDescription" rows="3" maxlength="2000" placeholder="Condition, when it is available, where to pick it up"></textarea>' +
+            '<label for="homeTerms">What do you want to do with it?</label>' +
+            '<select id="homeTerms">' +
+                '<option value="lend">Lend it</option>' +
+                '<option value="rent">Rent it out</option>' +
+                '<option value="giveaway">Give it away</option>' +
+            '</select>' +
+            '<div id="homePriceField" hidden>' +
+                '<label for="homePrice">Price per day (\u20B9)</label>' +
+                '<input id="homePrice" type="number" min="0" step="1" placeholder="e.g. 50">' +
+            '</div>' +
+            '<p class="form-message" id="homeFormMessage" aria-live="polite"></p>' +
+            '<div class="form-actions">' +
+                '<button type="submit" class="mini-btn primary">Post</button>' +
+                '<button type="button" class="mini-btn" id="homeCancel">Cancel</button>' +
+            '</div>' +
+        '</form>'
+    );
+
+    const notice = document.getElementById("homeNotice");
+    const postForm = document.getElementById("homePostForm");
+
+    function notify(text, type) {
+        notice.textContent = text || "";
+        notice.className = "community-notice " + (type || "");
+        notice.hidden = !text;
+    }
+
+    function openForm() {
+        notify("");
+        postForm.hidden = false;
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        document.getElementById("homeTitle").focus();
+    }
+
+    function closeForm() {
+        postForm.reset();
+        document.getElementById("homePriceField").hidden = true;
+        document.getElementById("homeFormMessage").textContent = "";
+        postForm.hidden = true;
+    }
+
+    /* ----- talking to the backend ----- */
+
+    async function loadPosts() {
+        const path = searchText.trim()
+            ? "/posts?q=" + encodeURIComponent(searchText.trim())
+            : "/posts";
+        const data = await api(path);
+        if (data) { posts = data; }
+    }
+
+    async function refreshFeed() {
+        try {
+            await loadPosts();
+        } catch (error) {
+            notify(error.message, "error");
+        }
+        renderFeed();
+    }
+
+    // Ask for an item -> POST /posts/{id}/requests, then open the chat
+    async function requestItem(id) {
+        const text = window.prompt("Add a short message for the owner (optional):", "");
+        if (text === null) { return; }
+        try {
+            const created = await api("/posts/" + id + "/requests", {
+                method: "POST",
+                body: JSON.stringify({ message: text.trim() || null })
+            });
+            window.location.href = "messages.html#r" + created.id;
+        } catch (error) {
+            notify(error.message, "error");
+            window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+    }
+
+    // Delete your own post -> DELETE /posts/{id}
+    async function deletePost(id) {
+        if (!window.confirm("Delete this post? This cannot be undone.")) { return; }
+        try {
+            await api("/posts/" + id, { method: "DELETE" });
+            await loadPosts();
+            renderFeed();
+            notify("Post deleted.", "success");
+        } catch (error) {
+            notify(error.message, "error");
+        }
+        window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    // Share a new item -> POST /posts
+    async function submitPost() {
+
+        const message = document.getElementById("homeFormMessage");
+        const title = document.getElementById("homeTitle").value.trim();
+        const description = document.getElementById("homeDescription").value.trim();
+        const terms = document.getElementById("homeTerms").value;
+
+        if (title.length < 3) {
+            showMessage(message, "Please enter a title of at least 3 characters.", "error");
+            return;
+        }
+
+        const body = { title: title, description: description || null, terms: terms };
+
+        if (terms === "rent") {
+            const price = document.getElementById("homePrice").value;
+            if (price === "" || Number(price) < 0) {
+                showMessage(message, "Please enter the rental price.", "error");
+                return;
+            }
+            body.price = Number(price);
+        }
+
+        const button = postForm.querySelector("button[type=submit]");
+        button.disabled = true;
+
+        try {
+            const created = await api("/posts", { method: "POST", body: JSON.stringify(body) });
+            if (created) {
+                closeForm();
+                searchText = "";
+                searchInput.value = "";
+                await loadPosts();
+                renderFeed();
+                notify("Posted. Everyone can see it now.", "success");
+                window.scrollTo({ top: 0, behavior: "smooth" });
+            }
+        } catch (error) {
+            showMessage(message, error.message, "error");
+        } finally {
+            button.disabled = false;
+        }
+    }
+
+    /* ----- drawing the feed ----- */
+
     function buildCard(post) {
 
-        const info = typeInfo[post.type];
+        const info = typeInfo[post.terms] || typeInfo.lend;
+        const id = post.id;
 
-        const priceTag = post.price
-            ? '<span class="price">' + escapeHtml(post.price) + '</span>'
-            : "";
+        let main = "";
+        if (post.is_mine) {
+            main = "";
+        } else if (post.i_requested) {
+            main = '<button type="button" class="card-action" disabled>Request sent</button>';
+        } else {
+            main = '<button type="button" class="card-action" data-act="borrow" data-id="' + id + '">' +
+                   info.action + '</button>';
+        }
+
+        const del = post.is_mine
+            ? '<button type="button" class="card-action danger" data-act="delete-post" data-id="' + id +
+              '" aria-label="Delete post"><i data-lucide="trash-2"></i><span>Delete</span></button>'
+            : '';
 
         return (
-            '<article class="post-card type-' + post.type + '">' +
+            '<article class="post-card type-' + escapeHtml(post.terms || "lend") + '">' +
                 '<div class="post-thumb">' +
-                    '<i data-lucide="' + escapeHtml(post.icon) + '"></i>' +
+                    '<i data-lucide="' + info.icon + '"></i>' +
                     '<span class="badge">' + info.label + '</span>' +
-                    priceTag +
+                    (post.price != null ? '<span class="price">\u20B9' + escapeHtml(post.price) + '/day</span>' : '') +
                 '</div>' +
                 '<div class="post-body">' +
                     '<h3>' + escapeHtml(post.title) + '</h3>' +
-                    '<p class="post-where"><i data-lucide="map-pin"></i>' + escapeHtml(post.where) + '</p>' +
-                    '<p class="post-desc">' + escapeHtml(post.desc) + '</p>' +
+                    '<p class="post-where"><i data-lucide="globe"></i>Public</p>' +
+                    '<p class="post-desc">' + escapeHtml(post.description || "") + '</p>' +
                     '<div class="post-meta">' +
-                        '<span class="avatar">' + escapeHtml(getInitials(post.user)) + '</span>' +
-                        '<span>' + escapeHtml(post.user) + '</span>' +
+                        '<span class="avatar">' + escapeHtml(getInitials(post.author_name)) + '</span>' +
+                        '<span>' + escapeHtml(post.is_mine ? "You" : post.author_name) + '</span>' +
                         '<span>&middot;</span>' +
-                        '<span>' + escapeHtml(post.time) + '</span>' +
+                        '<span>' + escapeHtml(timeAgo(post.created_at)) + '</span>' +
                     '</div>' +
-                    '<button type="button" class="card-action">' + info.action + '</button>' +
+                    '<div class="card-actions">' + main + del + '</div>' +
                 '</div>' +
             '</article>'
         );
@@ -397,23 +548,15 @@ if (feed) {
 
     function renderFeed() {
 
-        const query = searchText.trim().toLowerCase();
-
         const visible = posts.filter(function (post) {
-
-            const matchesType = activeType === "all" || post.type === activeType;
-
-            const matchesSearch =
-                query === "" ||
-                post.title.toLowerCase().includes(query) ||
-                post.desc.toLowerCase().includes(query) ||
-                post.user.toLowerCase().includes(query);
-
-            return matchesType && matchesSearch;
+            return activeType === "all" || post.terms === activeType;
         });
 
         feed.innerHTML = visible.map(buildCard).join("");
 
+        emptyState.textContent = searchText.trim() || activeType !== "all"
+            ? "No items match your search or filter."
+            : "Nothing shared yet. Be the first to post something!";
         emptyState.hidden = visible.length !== 0;
 
         resultCount.textContent =
@@ -422,28 +565,59 @@ if (feed) {
         renderIcons();
     }
 
+    /* ----- events ----- */
+
+    feed.addEventListener("click", function (event) {
+        const button = event.target.closest("button[data-act]");
+        if (!button) { return; }
+        const id = Number(button.dataset.id);
+        if (button.dataset.act === "borrow") { requestItem(id); }
+        if (button.dataset.act === "delete-post") { deletePost(id); }
+    });
+
     filterButtons.forEach(function (button) {
-
         button.addEventListener("click", function () {
-
             activeType = button.dataset.filter;
-
             filterButtons.forEach(function (other) {
                 const isActive = other === button;
                 other.classList.toggle("active", isActive);
                 other.setAttribute("aria-pressed", String(isActive));
             });
-
             renderFeed();
         });
     });
 
+    // Search the backend 0.25 seconds after you stop typing
     searchInput.addEventListener("input", function () {
-        searchText = searchInput.value;
-        renderFeed();
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(function () {
+            searchText = searchInput.value;
+            refreshFeed();
+        }, 250);
     });
 
-    renderFeed();
+    // The "Post" button in the top bar and the round + button on phones
+    document.querySelectorAll(".topbar .post-button, .bottom-post").forEach(function (button) {
+        button.addEventListener("click", function (event) {
+            event.preventDefault();
+            openForm();
+        });
+    });
+
+    postForm.addEventListener("submit", function (event) {
+        event.preventDefault();
+        submitPost();
+    });
+
+    document.getElementById("homeCancel").addEventListener("click", closeForm);
+
+    // Show the price box only when "Rent it out" is chosen
+    document.getElementById("homeTerms").addEventListener("change", function (event) {
+        document.getElementById("homePriceField").hidden = event.target.value !== "rent";
+    });
+
+    feed.innerHTML = '<p class="note">Loading items...</p>';
+    refreshFeed();
 }
 
 

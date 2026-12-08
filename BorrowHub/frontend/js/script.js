@@ -67,6 +67,14 @@ document.querySelectorAll(".password-toggle").forEach(function (button) {
 });
 
 
+// "5 Dec 2026" (dates from the server may have no time zone; treat them as UTC)
+function formatDate(iso) {
+    let text = String(iso);
+    if (!/[zZ]|[+-]\d\d:?\d\d$/.test(text)) { text += "Z"; }
+    return new Date(text).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" });
+}
+
+
 /* =========================
    AUTH: who is logged in?
 ========================= */
@@ -116,7 +124,7 @@ async function api(path, options = {}) {
 }
 
 // Pages that need a login
-const protectedPages = ["index.html", "communities.html", "messages.html"];
+const protectedPages = ["index.html", "communities.html", "messages.html", "profile.html"];
 const currentPage = window.location.pathname.split("/").pop() || "index.html";
 
 if (protectedPages.includes(currentPage) && !getToken()) {
@@ -536,7 +544,7 @@ if (feed) {
                     '<p class="post-desc">' + escapeHtml(post.description || "") + '</p>' +
                     '<div class="post-meta">' +
                         '<span class="avatar">' + escapeHtml(getInitials(post.author_name)) + '</span>' +
-                        '<span>' + escapeHtml(post.is_mine ? "You" : post.author_name) + '</span>' +
+                        '<a class="user-link" href="profile.html#' + post.author_id + '">' + escapeHtml(post.is_mine ? "You" : post.author_name) + '</a>' +
                         '<span>&middot;</span>' +
                         '<span>' + escapeHtml(timeAgo(post.created_at)) + '</span>' +
                     '</div>' +
@@ -652,7 +660,8 @@ if (communityApp) {
     let tab = "mine";         // "mine" or "discover"
     let query = "";           // what is typed in the search box
     let openId = null;        // which community is open (null = the list)
-    let detailTab = "offers"; // "offers" or "requests"
+    let detailTab = "offers"; // "offers", "requests" or "members"
+    let members = [];         // from GET /communities/{id}/members
     let postFormOpen = false;
     let searchTimer = null;
     let offersByPost = {};    // postId -> people who offered help (opened by the asker)
@@ -775,11 +784,13 @@ if (communityApp) {
         const c = findCommunity(openId);
         try {
             posts = (await api("/communities/" + openId + "/posts")) || [];
+            members = (await api("/communities/" + openId + "/members")) || [];
             joinRequests = (c && c.my_role === "admin")
                 ? ((await api("/communities/" + openId + "/requests")) || [])
                 : [];
         } catch (error) {
             posts = [];
+            members = [];
             joinRequests = [];
             notify(error.message, "error");
         }
@@ -930,7 +941,7 @@ if (communityApp) {
                     '<p class="post-desc">' + escapeHtml(post.description || "") + '</p>' +
                     '<div class="post-meta">' +
                         '<span class="avatar">' + escapeHtml(initials(post.author_name)) + '</span>' +
-                        '<span>' + escapeHtml(post.is_mine ? "You" : post.author_name) + '</span>' +
+                        '<a class="user-link" href="profile.html#' + post.author_id + '">' + escapeHtml(post.is_mine ? "You" : post.author_name) + '</a>' +
                         '<span>&middot;</span><span>' + escapeHtml(timeAgo(post.created_at)) + '</span>' +
                     '</div>' +
                     postButtons(post, c) +
@@ -951,7 +962,7 @@ if (communityApp) {
                     '<p class="post-desc">' + escapeHtml(post.description || "") + '</p>' +
                     '<div class="post-meta">' +
                         '<span class="avatar">' + escapeHtml(initials(post.author_name)) + '</span>' +
-                        '<span>' + escapeHtml(post.is_mine ? "You" : post.author_name) + '</span>' +
+                        '<a class="user-link" href="profile.html#' + post.author_id + '">' + escapeHtml(post.is_mine ? "You" : post.author_name) + '</a>' +
                         '<span>&middot;</span><span>' + escapeHtml(timeAgo(post.created_at)) + '</span>' +
                     '</div>' +
                     postButtons(post, c) +
@@ -1016,6 +1027,28 @@ if (communityApp) {
         );
     }
 
+    // The people in this community (admins first)
+    function membersHtml() {
+
+        if (!members.length) {
+            return '<p class="empty-state">No members yet.</p>';
+        }
+
+        return '<section class="member-list" aria-label="Members">' + members.map(function (m) {
+            return (
+                '<div class="member-row">' +
+                    '<span class="avatar avatar-lg">' + escapeHtml(initials(m.name)) + '</span>' +
+                    '<div class="grow">' +
+                        '<a class="user-link" href="profile.html#' + m.user_id + '"><strong>' +
+                            escapeHtml(m.is_me ? m.name + " (you)" : m.name) + '</strong></a><br>' +
+                        '<span class="note">Joined ' + escapeHtml(formatDate(m.joined_at)) + '</span>' +
+                    '</div>' +
+                    (m.role === "admin" ? '<span class="role-badge">Admin</span>' : '') +
+                '</div>'
+            );
+        }).join("") + '</section>';
+    }
+
     function renderDetail() {
 
         const c = findCommunity(openId);
@@ -1059,13 +1092,18 @@ if (communityApp) {
                     '" data-dtab="offers">Offers (' + offers.length + ')</button>' +
                 '<button type="button" class="tab' + (detailTab === "requests" ? ' active' : '') +
                     '" data-dtab="requests">Requests (' + requests.length + ')</button>' +
-                '<button type="button" class="post-button" data-act="new-post"><i data-lucide="plus"></i><span>' +
-                    (detailTab === "offers" ? 'New offer' : 'New request') + '</span></button>' +
+                '<button type="button" class="tab' + (detailTab === "members" ? ' active' : '') +
+                    '" data-dtab="members">Members (' + c.member_count + ')</button>' +
+                (detailTab === "members" ? '' :
+                    '<button type="button" class="post-button" data-act="new-post"><i data-lucide="plus"></i><span>' +
+                        (detailTab === "offers" ? 'New offer' : 'New request') + '</span></button>') +
             '</div>' +
 
-            (postFormOpen ? postFormHtml() : '') +
+            (postFormOpen && detailTab !== "members" ? postFormHtml() : '') +
 
-            '<section class="feed" aria-label="Community posts">' + feedHtml + '</section>';
+            (detailTab === "members"
+                ? membersHtml()
+                : '<section class="feed" aria-label="Community posts">' + feedHtml + '</section>');
 
         renderIcons();
     }
@@ -1787,6 +1825,306 @@ if (chatApp) {
             openConversation(conversations[0].key, false);
         }
     }
+
+    start();
+}
+
+
+/* =========================
+   8. PROFILE PAGE (profile.html)
+   profile.html          = your own profile
+   profile.html#5        = the profile of user 5
+========================= */
+
+const profileApp = document.getElementById("profileApp");
+
+if (profileApp) {
+
+    const typeInfo = {
+        lend:     { label: "Lend",     action: "Request to borrow", icon: "repeat" },
+        rent:     { label: "Rent",     action: "Request to rent",   icon: "tag"    },
+        giveaway: { label: "Giveaway", action: "Claim",             icon: "gift"   }
+    };
+
+    let me = null;          // who is logged in: from GET /me
+    let profile = null;     // whose profile is open: from GET /users/{id}
+    let posts = [];         // their public posts: from GET /users/{id}/posts
+    let editing = false;
+    let notice = { text: "", type: "" };
+
+    /* ----- small helpers ----- */
+
+    function initials(name) {
+        return name
+            .split(" ")
+            .map(function (part) { return part.charAt(0); })
+            .join("")
+            .slice(0, 2)
+            .toUpperCase();
+    }
+
+    function timeAgo(iso) {
+        let text = String(iso);
+        if (!/[zZ]|[+-]\d\d:?\d\d$/.test(text)) { text += "Z"; }
+        const seconds = Math.max(0, (Date.now() - new Date(text).getTime()) / 1000);
+        if (seconds < 60) { return "just now"; }
+        const minutes = Math.floor(seconds / 60);
+        if (minutes < 60) { return minutes + "m ago"; }
+        const hours = Math.floor(minutes / 60);
+        if (hours < 24) { return hours + "h ago"; }
+        const days = Math.floor(hours / 24);
+        return days === 1 ? "Yesterday" : days + " days ago";
+    }
+
+    function noticeHtml() {
+        return '<p class="community-notice ' + notice.type + '" role="status"' +
+               (notice.text ? '' : ' hidden') + '>' + escapeHtml(notice.text) + '</p>';
+    }
+
+    function say(text, type) {
+        notice = { text: text, type: type || "" };
+    }
+
+    /* ----- pieces of the page ----- */
+
+    function statsHtml(p) {
+        return (
+            '<div class="stat-grid">' +
+                '<div class="stat"><strong>' + p.posts_count + '</strong><span>Public items</span></div>' +
+                '<div class="stat"><strong>' + p.lent_count + '</strong><span>Lent out</span></div>' +
+                '<div class="stat"><strong>' + p.borrowed_count + '</strong><span>Borrowed</span></div>' +
+            '</div>'
+        );
+    }
+
+    function editFormHtml(p) {
+        return (
+            '<form class="inline-form" id="profileForm" novalidate>' +
+                '<h2>Edit your profile</h2>' +
+                '<label for="pName">Name</label>' +
+                '<input id="pName" type="text" maxlength="100" value="' + escapeHtml(p.name) + '">' +
+                '<label for="pLocation">Where are you? (college, hostel, area)</label>' +
+                '<input id="pLocation" type="text" maxlength="100" value="' + escapeHtml(p.location || "") + '">' +
+                '<label for="pBio">About you</label>' +
+                '<textarea id="pBio" rows="4" maxlength="300" placeholder="A few words so people know who you are">' +
+                    escapeHtml(p.bio || "") + '</textarea>' +
+                '<p class="note" id="pBioCount"></p>' +
+                '<p class="form-message" id="profileFormMessage" aria-live="polite"></p>' +
+                '<div class="form-actions">' +
+                    '<button type="submit" class="mini-btn primary">Save</button>' +
+                    '<button type="button" class="mini-btn" data-act="cancel-edit">Cancel</button>' +
+                '</div>' +
+            '</form>'
+        );
+    }
+
+    function postCard(post) {
+
+        const info = typeInfo[post.terms] || typeInfo.lend;
+
+        let main = "";
+        if (!post.is_mine) {
+            main = post.i_requested
+                ? '<button type="button" class="card-action" disabled>Request sent</button>'
+                : '<button type="button" class="card-action" data-act="borrow" data-id="' + post.id + '">' + info.action + '</button>';
+        }
+
+        const del = post.is_mine
+            ? '<button type="button" class="card-action danger" data-act="delete-post" data-id="' + post.id +
+              '" aria-label="Delete post"><i data-lucide="trash-2"></i><span>Delete</span></button>'
+            : '';
+
+        return (
+            '<article class="post-card type-' + escapeHtml(post.terms || "lend") + '">' +
+                '<div class="post-thumb">' +
+                    '<i data-lucide="' + info.icon + '"></i>' +
+                    '<span class="badge">' + info.label + '</span>' +
+                    (post.price != null ? '<span class="price">\u20B9' + escapeHtml(post.price) + '/day</span>' : '') +
+                '</div>' +
+                '<div class="post-body">' +
+                    '<h3>' + escapeHtml(post.title) + '</h3>' +
+                    '<p class="post-desc">' + escapeHtml(post.description || "") + '</p>' +
+                    '<div class="post-meta"><span>' + escapeHtml(timeAgo(post.created_at)) + '</span></div>' +
+                    '<div class="card-actions">' + main + del + '</div>' +
+                '</div>' +
+            '</article>'
+        );
+    }
+
+    function render() {
+
+        const p = profile;
+        const firstName = p.name.split(" ")[0];
+
+        const bio = p.bio
+            ? escapeHtml(p.bio)
+            : (p.is_me ? "Add a short bio so people know who you are." : "No bio yet.");
+
+        const details = [];
+        if (p.location) { details.push(escapeHtml(p.location)); }
+        details.push("Member since " + escapeHtml(formatDate(p.member_since)));
+
+        profileApp.innerHTML =
+            noticeHtml() +
+
+            '<section class="profile-card">' +
+                '<span class="c-logo c-logo-lg avatar-round">' + escapeHtml(initials(p.name)) + '</span>' +
+                '<div class="grow">' +
+                    '<h1>' + escapeHtml(p.name) + (p.is_me ? '<span class="role-badge">You</span>' : '') + '</h1>' +
+                    '<p class="c-meta">' + details.join(' &middot; ') + '</p>' +
+                    '<p class="detail-desc">' + bio + '</p>' +
+                    (p.is_me && p.email ? '<p class="note">' + escapeHtml(p.email) + ' (only you can see this)</p>' : '') +
+                '</div>' +
+                (p.is_me && !editing
+                    ? '<button type="button" class="mini-btn primary" data-act="edit-profile">Edit profile</button>'
+                    : '') +
+            '</section>' +
+
+            (editing ? editFormHtml(p) : '') +
+
+            statsHtml(p) +
+
+            '<h2 class="section-title">' + (p.is_me ? 'Your public items' : 'Shared by ' + escapeHtml(firstName)) + '</h2>' +
+
+            (posts.length
+                ? '<section class="feed" aria-label="Public items">' + posts.map(postCard).join("") + '</section>'
+                : '<p class="empty-state">' + (p.is_me
+                    ? 'You have not shared anything publicly yet. Post an item from the Home page.'
+                    : 'Nothing shared publicly yet.') + '</p>');
+
+        // character counter for the bio box
+        const bioBox = document.getElementById("pBio");
+        if (bioBox) {
+            const count = document.getElementById("pBioCount");
+            const update = function () { count.textContent = bioBox.value.length + " / 300"; };
+            bioBox.addEventListener("input", update);
+            update();
+        }
+
+        renderIcons();
+    }
+
+    /* ----- talking to the backend ----- */
+
+    async function start() {
+
+        editing = false;
+        profileApp.innerHTML = '<p class="note">Loading profile...</p>';
+
+        try {
+            me = await api("/me");
+            const wanted = Number(window.location.hash.slice(1)) || me.id;
+
+            const results = await Promise.all([
+                api("/users/" + wanted),
+                api("/users/" + wanted + "/posts")
+            ]);
+
+            profile = results[0];
+            posts = results[1] || [];
+            document.title = profile.name + " | BorrowHub";
+            render();
+        } catch (error) {
+            profileApp.innerHTML = '<p class="community-notice error">' + escapeHtml(error.message) + '</p>';
+        }
+    }
+
+    async function saveProfile(form) {
+
+        const message = document.getElementById("profileFormMessage");
+        const name = document.getElementById("pName").value.trim();
+
+        if (!name) {
+            showMessage(message, "Please enter your name.", "error");
+            return;
+        }
+
+        const button = form.querySelector("button[type=submit]");
+        button.disabled = true;
+
+        try {
+            const saved = await api("/me/profile", {
+                method: "PATCH",
+                body: JSON.stringify({
+                    name: name,
+                    location: document.getElementById("pLocation").value.trim() || null,
+                    bio: document.getElementById("pBio").value.trim() || null
+                })
+            });
+
+            if (saved) {
+                profile = saved;
+                editing = false;
+                say("Profile saved.", "success");
+
+                // update the name shown in the top-right menu straight away
+                const menuButton = document.getElementById("userMenuButton");
+                const menuName = document.getElementById("menuName");
+                if (menuButton) { menuButton.textContent = saved.name.charAt(0).toUpperCase(); }
+                if (menuName) { menuName.textContent = saved.name; }
+
+                render();
+                say("");
+            }
+        } catch (error) {
+            showMessage(message, error.message, "error");
+            button.disabled = false;
+        }
+    }
+
+    async function requestItem(id) {
+        const text = window.prompt("Add a short message for the owner (optional):", "");
+        if (text === null) { return; }
+        try {
+            const created = await api("/posts/" + id + "/requests", {
+                method: "POST",
+                body: JSON.stringify({ message: text.trim() || null })
+            });
+            window.location.href = "messages.html#r" + created.id;
+        } catch (error) {
+            say(error.message, "error");
+            render();
+            window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+    }
+
+    async function deletePost(id) {
+        if (!window.confirm("Delete this post? This cannot be undone.")) { return; }
+        try {
+            await api("/posts/" + id, { method: "DELETE" });
+            posts = (await api("/users/" + profile.id + "/posts")) || [];
+            profile = await api("/users/" + profile.id);
+            say("Post deleted.", "success");
+        } catch (error) {
+            say(error.message, "error");
+        }
+        render();
+        say("");
+        window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    /* ----- events ----- */
+
+    profileApp.addEventListener("click", function (event) {
+
+        const button = event.target.closest("button[data-act]");
+        if (!button) { return; }
+
+        const act = button.dataset.act;
+
+        if (act === "edit-profile") { editing = true; render(); document.getElementById("pName").focus(); }
+        if (act === "cancel-edit") { editing = false; render(); }
+        if (act === "borrow") { requestItem(Number(button.dataset.id)); }
+        if (act === "delete-post") { deletePost(Number(button.dataset.id)); }
+    });
+
+    profileApp.addEventListener("submit", function (event) {
+        event.preventDefault();
+        if (event.target.id === "profileForm") { saveProfile(event.target); }
+    });
+
+    // Opening another profile from a link only changes the part after the #
+    window.addEventListener("hashchange", start);
 
     start();
 }

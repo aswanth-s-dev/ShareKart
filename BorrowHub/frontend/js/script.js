@@ -369,7 +369,7 @@ if (feed) {
         '<p id="homeNotice" class="community-notice" role="status" hidden></p>' +
         '<form class="inline-form" id="homePostForm" hidden novalidate>' +
             '<h2>Share something with everyone</h2>' +
-            '<p class="note">Public posts can be seen by every BorrowHub member.</p>' +
+            '<p class="note">Public posts can be seen by every ShareKart member.</p>' +
             '<label for="homeTitle">What is it?</label>' +
             '<input id="homeTitle" type="text" maxlength="150" placeholder="e.g. Canon DSLR camera">' +
             '<label for="homeDescription">Details</label>' +
@@ -2022,7 +2022,7 @@ if (profileApp) {
 
             profile = results[0];
             posts = results[1] || [];
-            document.title = profile.name + " | BorrowHub";
+            document.title = profile.name + " | ShareKart";
             render();
         } catch (error) {
             profileApp.innerHTML = '<p class="community-notice error">' + escapeHtml(error.message) + '</p>';
